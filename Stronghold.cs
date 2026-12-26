@@ -9,7 +9,11 @@ public sealed record StrongholdView(double HoursWaiting, double HoursToCap, doub
 {
     /// <summary>Recruits stop piling up after a day of production. Inferred: full stacks were exactly 24 hours of each building.</summary>
     public const double CapHours = 24;
-    private const double RitualBoost = 1.5;
+    // What each level of the Ritual Site adds to the cultists, on top of the levels before it.
+    private static readonly double[] RitualBoost = [0.10, 0.15, 0.25];
+    // Trading Posts and other buildings of Maraketh and Karui speed up troops without leaving a trace in the counts,
+    // so for them neither the hours nor the buildings can be worked out.
+    private const string Measurable = "Ezomyte";
     // Right after hiring there are too few recruits to tell one production rate from another.
     private const double SureHours = 2;
 
@@ -23,8 +27,9 @@ public sealed record StrongholdView(double HoursWaiting, double HoursToCap, doub
         var waiting = war.Waiting.Where(x => makers.ContainsKey(x.Id) && x.Count > 0).ToArray();
         var built = new HashSet<string>((known ?? []).Where(id => all.Any(x => x.Id == id)));
         double hours = 0, perHour = 0;
+        var measurable = war.Faction == Measurable;
 
-        if (waiting.Length > 0)
+        if (measurable && waiting.Length > 0)
         {
             // Every stack has been growing for the same time, so the right number of hours turns all of them into known rates.
             var best = double.MaxValue;
@@ -35,11 +40,13 @@ public sealed record StrongholdView(double HoursWaiting, double HoursToCap, doub
                 best = error;
                 hours = h;
             }
+            // With cultists alone more hours look the same as a faster production.
+            var others = waiting.Any(x => !Cultist(x.Id));
             foreach (var w in waiting.Where(_ => hours > 0))
             {
                 var fit = Rates(w.Id).MinBy(r => Math.Abs(w.Count + 0.5 - r.Rate * hours));
                 foreach (var b in makers[w.Id].Take(hours >= SureHours ? fit.Level : 0)) built.Add(b.Id);
-                if (hours >= SureHours && fit.Boosted && all.Any(x => x.Id == "Ritual1")) built.Add("Ritual1");
+                if (hours >= SureHours && others) for (var i = 1; i <= fit.Rituals; i++) if (all.Any(x => x.Id == $"Ritual{i}")) built.Add($"Ritual{i}");
                 perHour += fit.Rate * w.Each;
             }
         }
@@ -49,10 +56,12 @@ public sealed record StrongholdView(double HoursWaiting, double HoursToCap, doub
             for (var x = b; x != null; x = all.FirstOrDefault(y => y.Id == x.Previous))
                 built.Add(x.Id);
 
-        var (next, why) = NextBuilding(war, built, hours >= SureHours);
+        var (next, why) = measurable ? NextBuilding(war, built, hours >= SureHours) : (null, "");
         return new(hours, Math.Max(0, CapHours - hours), perHour, built, next, why);
 
-        IEnumerable<(double Rate, int Level, bool Boosted)> Rates(string troop)
+        static bool Cultist(string troop) => troop.Contains("Pict");
+
+        IEnumerable<(double Rate, int Level, int Rituals)> Rates(string troop)
         {
             double sum = 0;
             var level = 0;
@@ -60,8 +69,9 @@ public sealed record StrongholdView(double HoursWaiting, double HoursToCap, doub
             {
                 sum += b.Production;
                 level++;
-                yield return (sum, level, false);
-                if (troop.Contains("Pict")) yield return (sum * RitualBoost, level, true); // Ritual Sites speed up the cultists
+                yield return (sum, level, 0);
+                if (!Cultist(troop)) continue;
+                for (var i = 1; i <= RitualBoost.Length; i++) yield return (sum * (1 + RitualBoost.Take(i).Sum()), level, i);
             }
         }
     }

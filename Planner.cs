@@ -358,7 +358,8 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
 
     public static string Maps(int count) => count == 1 ? "1 map" : $"{count} maps";
 
-    public static readonly string[] CommanderNames = ["Althea", "Vandros", "Castrian"];
+    /// <summary>The same three for every faction. The reader replaces them with the names the game uses.</summary>
+    public static string[] CommanderNames { get; set; } = ["Althea", "Vandros", "Castrian"];
 
     private CommanderPlan[] Commanders(WarState war, double fight, out TroopPlan troops)
     {

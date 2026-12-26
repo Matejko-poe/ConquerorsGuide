@@ -77,6 +77,8 @@ public sealed partial class GameReader(GameController game)
         return changed;
     }
 
+    private bool _named;
+
     private void ReadTroops()
     {
         var server = game.IngameState.ServerData;
@@ -84,7 +86,14 @@ public sealed partial class GameReader(GameController game)
         War.Gold = server.Gold;
         var state = server.Conquerors;
         if (state == null) return;
-        War.Faction = state.Faction?.Id ?? "";
+        var faction = state.Faction?.Id ?? "";
+        if (faction != War.Faction) War.Buildings = [];
+        War.Faction = faction;
+        if (!_named && game.Files.ConquerorsCommanders?.EntriesList is { Count: >= 3 } leaders && leaders.Take(3).All(x => x.Name is { Length: > 0 }))
+        {
+            Planner.CommanderNames = [.. leaders.Take(3).Select(x => x.Name)];
+            _named = true;
+        }
         War.Supplies = state.Supplies;
         War.Army = Squads(state.Army);
         War.Reserve = Squads(state.Reserves);
