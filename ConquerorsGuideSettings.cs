@@ -100,6 +100,7 @@ public class MarkSettings
 public class WindowSettings
 {
     [Menu("Show window")] public ToggleNode Show { get; set; } = new(true);
+    [Menu("Button on the atlas", "Shows and hides the window. Stands beside the button of ExileMaps, drag it to move it")] public ToggleNode Button { get; set; } = new(true);
     [Menu("Only while the atlas is open", "Off: also in the hideout and in towns")] public ToggleNode AtlasOnly { get; set; } = new(false);
     [Menu("Checklist inside battles", "The current step while you are in a battle or a castle")] public ToggleNode InBattles { get; set; } = new(true);
     [Menu("Write diagnostics", "For bug reports: what the plugin reads from the atlas goes to files in its config folder")] public ToggleNode Probe { get; set; } = new(false);

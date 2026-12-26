@@ -47,7 +47,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             else Full(view);
             ImGui.PopFont();
         }
-        GameFocus.Keep(shown && ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem | ImGuiHoveredFlags.AllowWhenBlockedByPopup));
+        GameFocus.Over |= shown && ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem | ImGuiHoveredFlags.AllowWhenBlockedByPopup);
         ImGui.End();
         ImGui.PopStyleVar(3);
         ImGui.PopStyleColor(Colours.Length);
@@ -92,7 +92,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         Tip(small.Value ? "Show everything" : "Only the next step and the commanders");
         ImGui.SameLine(0, 4);
         if (ImGui.Button("x###close", new Vector2(h, h))) settings.Window.Show.Value = false;
-        Tip("Close. It opens again in the plugin settings: Window, Show window");
+        Tip(settings.Window.Button.Value ? "Close. The Conquerors button on the atlas opens it again" : "Close. It opens again in the plugin settings: Window, Show window");
         if (small.Value) return;
 
         var choice = settings.Strategy.Choice;

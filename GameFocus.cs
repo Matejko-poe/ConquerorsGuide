@@ -13,10 +13,16 @@ internal static partial class GameFocus
     private const nint NoActivate = 0x08000000;
     private static nint _overlay;
 
+    /// <summary>Set by every window of the plugin that has the mouse over it in this frame.</summary>
+    public static bool Over;
+
     private struct Spot { public int X, Y; }
 
-    public static void Keep(bool over)
+    /// <summary>Once a frame, after all windows.</summary>
+    public static void Keep()
     {
+        var over = Over;
+        Over = false;
         if (!over) { Release(); return; }
         // The overlay lets the mouse through until it wants it, then it is the window under the cursor.
         if (!GetCursorPos(out var at) || WindowFromPoint(at) is not (not 0 and var window)) return;

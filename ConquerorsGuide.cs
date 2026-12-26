@@ -35,6 +35,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         /// <summary>Power of the commanders over time: shows what their maps cost.</summary>
         public List<string> CommanderLog = [];
         public HashSet<string> Built = [];
+        /// <summary>Where the player dragged the button on the atlas.</summary>
+        public float[]? ButtonAt;
     }
 
     private readonly SettingsMenu _menu = new();
@@ -43,6 +45,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     private Memory _memory = new();
     private AtlasMarks? _marks;
     private GuideWindow? _window;
+    private AtlasButton? _button;
     private PriceBook _prices = new();
     private Task<PriceBook>? _loading;
     private UiProbe? _probe;
@@ -83,6 +86,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         _marks = new AtlasMarks(Settings.Marks);
         _mover = new TroopMover(GameController);
         _window = new GuideWindow(Settings, _mover);
+        _button = new AtlasButton(Settings.Window) { Place = _memory.ButtonAt is [var x, var y] ? new(x, y) : null };
         return true;
     }
 
@@ -266,15 +270,13 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
 
     public override void Render()
     {
-        var drawn = false;
-        try { drawn = DrawAll(); }
-        finally { if (!drawn) GameFocus.Release(); }
+        try { DrawAll(); }
+        finally { GameFocus.Keep(); }
     }
 
-    /// <returns>Whether the guide window was drawn.</returns>
-    private bool DrawAll()
+    private void DrawAll()
     {
-        if (_view is not { } view || _reader == null || !GameController.InGame) return false;
+        if (_view is not { } view || _reader == null || !GameController.InGame) return;
         using var english = new EnglishNumbers();
         var war = view.War;
         var ui = GameController.IngameState.IngameUi;
@@ -284,19 +286,24 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
 
         if (_mover!.HasNote) _window!.Working();
         // The window would catch the clicks meant for the game.
-        if (_mover.Busy) return false;
+        if (_mover.Busy) return;
+
+        if (war.AtlasOpen && Settings.Window.Button.Value && _button!.Draw())
+        {
+            _memory.ButtonAt = _button.Place is { } at ? [at.X, at.Y] : null;
+            Save();
+        }
 
         var inBattle = !war.InHub && !war.AtlasOpen && war.AreaId.StartsWith("Conquerors_", StringComparison.Ordinal);
         if (inBattle)
         {
             // In a castle there is nothing to remember, elsewhere only the warlord is missed easily.
-            if (!Settings.Window.InBattles.Value || war.AreaId.StartsWith("Conquerors_Castle", StringComparison.Ordinal)) return false;
+            if (!Settings.Window.InBattles.Value || war.AreaId.StartsWith("Conquerors_Castle", StringComparison.Ordinal)) return;
             _window!.Draw(view, true);
-            return true;
+            return;
         }
-        if (!Settings.Window.Show.Value || !war.AtlasOpen && (!war.InHub || Settings.Window.AtlasOnly.Value)) return false;
+        if (!Settings.Window.Show.Value || !war.AtlasOpen && (!war.InHub || Settings.Window.AtlasOnly.Value)) return;
         _window!.Draw(view, false);
-        return true;
     }
 
     public override void DrawSettings() => _menu.Draw(Settings);
