@@ -43,6 +43,12 @@ public sealed partial class GameReader(GameController game)
     public long PassMs { get; private set; }
     /// <summary>Every node has been read at least once since the plugin started.</summary>
     public bool AtlasRead { get; private set; }
+    /// <summary>Looks at the whole atlas since it was opened, and the nodes the game holds now.</summary>
+    public int Passes => _passes;
+    public int Count { get; private set; }
+    /// <summary>When the castles of the faction were read last, 0 for not since the start.</summary>
+    public long CastlesReadAt { get; private set; }
+    private readonly InfluencePanel _influence = new(game);
 
     public bool Tick(long now)
     {
@@ -115,6 +121,12 @@ public sealed partial class GameReader(GameController game)
         {
             War.CastlesHeld = castles;
             War.RarityBonus = influence.RarityBonus ?? "";
+        }
+        if (War.Faction != "" && _influence.Read(War) is { } held)
+        {
+            CastlesReadAt = Environment.TickCount64;
+            if (War.HeldOf != War.Faction || !War.Held.SequenceEqual(held)) War.News = true;
+            (War.Held, War.HeldOf) = (held, War.Faction);
         }
 
         if (War.Faction != "" && War.Buildings.Count == 0)
@@ -189,6 +201,7 @@ public sealed partial class GameReader(GameController game)
     {
         var all = atlas.Descriptions;
         if (all == null || all.Count == 0) return;
+        Count = all.Count;
         var clock = Stopwatch.StartNew();
         for (var i = 0; i < all.Count && clock.Elapsed.TotalMilliseconds < (!AtlasRead || _quick ? FirstPass : War.Selected >= 0 ? Watching : Refresh); i++)
         {
@@ -224,6 +237,7 @@ public sealed partial class GameReader(GameController game)
             node.Hidden = !node.Visited && !node.Completed && !e.IsVisibleLocal;
             node.Unlocked = !node.Hidden && e.IsUnlocked;
             if (node.Kind == NodeKind.StoryCastle) War.Saw(node);
+            if (node.Kind == NodeKind.Battle) War.Track(node, ready);
             if (ready && !node.Ready) { War.EnemyPower.Remove(at); War.RequiredPower.Remove(at); War.NeedSiege.Remove(at); } // finished: a reopened castle has a new enemy
             if (node.Kind == NodeKind.Map) ReadTrip(node, e); // locked ones too: a commander opens the way to them
             // The loader stumbles over a node that the game is just changing: it keeps what was read before.

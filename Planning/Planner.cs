@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace ConquerorsGuide;
 
-public sealed record PlanOptions(bool PreferBurning = true, bool LowerEnemyPower = false, bool UseCommanders = true, bool Outward = false, bool Scout = false);
+public sealed record PlanOptions(bool PreferBurning = true, bool LowerEnemyPower = false, bool UseCommanders = true, bool Outward = false, bool Scout = false, bool Recruit = false);
 
 /// <summary>Turns the state of the war and the chosen strategy into an ordered list of things to do.</summary>
 public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
@@ -21,6 +21,9 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
 
     public Plan Build(WarState war, StrategyInfo strategy, bool castlePhase, StrongholdView hold)
     {
+        _war = war;
+        _soon = null;
+        _homes = [.. war.Nodes.Values.Where(x => x.Kind is NodeKind.Bastion or NodeKind.StoryCastle).Select(x => x.At)];
         var steps = strategy.Id switch
         {
             StrategyId.Story => Story(war),
@@ -31,14 +34,14 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             _ => Loop(war, castlePhase, strategy.Id == StrategyId.SeviraLoop),
         };
         // Loot of commander maps is not worth their troops: unless the player wants just that, they only open the atlas.
-        var scouting = options.Scout && strategy.Id != StrategyId.Commanders;
+        var scouting = options.Recruit || options.Scout && strategy.Id != StrategyId.Commanders;
         // While the player has a battle to fight, the way to the next ones is the business of the commanders.
-        var taken = steps.Where(x => !(x.Way && scouting && options.UseCommanders && war.StoryDone && Fighting(war))).SelectMany(x => x.Targets).ToHashSet();
+        var taken = steps.Where(x => !(x.Way && scouting && !options.Recruit && options.UseCommanders && war.StoryDone && Fighting(war))).SelectMany(x => x.Targets).ToHashSet();
         TroopPlan? troops = null;
         var commanders = options.UseCommanders && war.StoryDone ? Commanders(war, strategy.Id == StrategyId.Commanders ? 0 : eco.ArmyFor(NextFight(war, steps).Enemy), out troops) : [];
         var routes = Enumerable.Range(0, commanders.Length).Select(x => Routes.Of(war, x, Home(war))).OfType<CommanderRoute>().ToArray();
         (commanders, var sendTo, routes) = HandOut(war, taken, commanders, routes, scouting);
-        return new(strategy, [.. steps], [.. Runouts(commanders), .. Upkeep(war, hold, strategy.Id, [.. taken])], Split(war, steps, commanders), commanders, sendTo, routes, troops, commanders.Length == 0 ? [] : KeepForYourself(war), ArmyAdvice(war), BuyAdvice(war).Text, FactionCastles(war), StageOf(war, strategy.Id, castlePhase), scouting && commanders.Length > 0) { Lines = Lines(war, steps) };
+        return new(strategy, [.. steps], [.. Runouts(commanders), .. Upkeep(war, hold, strategy.Id, [.. taken])], Split(war, steps, commanders), commanders, sendTo, routes, troops, commanders.Length == 0 ? [] : KeepForYourself(war), ArmyAdvice(war), BuyAdvice(war).Text, StageOf(war, strategy.Id, castlePhase), scouting && commanders.Length > 0) { Lines = Lines(war, steps), Soon = SoonBurning(war) };
     }
 
     /// <summary>While a siege comes next every open castle, in the order of the steps, then what may have opened meanwhile. Before that only what has to be looked at.</summary>
@@ -54,15 +57,15 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         ];
     }
 
-    private static Stage? StageOf(WarState war, StrategyId id, bool castlePhase)
+    private Stage? StageOf(WarState war, StrategyId id, bool castlePhase)
     {
         if (!war.StoryDone || id is not (StrategyId.SignetLoop or StrategyId.SeviraLoop)) return null;
-        var battles = war.Of(NodeKind.Battle).Count(x => x.Ready);
+        var battles = InReach(war).Length;
         var open = war.Of(NodeKind.StoryCastle).Count(x => x.Ready);
         return castlePhase ? new("STAGE 2 of 2: siege the open castles", $"{open} left. After the last one battles reopen them.")
-            : battles > 0 ? new("STAGE 1 of 2: battles, to open the castles", $"{(battles == 1 ? "1 battle" : $"{battles} battles")} in reach. Once all three are open, or no battle is left, siege them.")
-            : open > 0 ? new("STAGE 2 of 2: siege the open castles", "No battle is left in reach, so the closed ones do not matter now.")
-            : new("STAGE 1 of 2: find new battles", "All castles are closed and no battle is in reach.");
+            : battles > 0 ? new("STAGE 1 of 2: battles, to open the castles", $"{(battles == 1 ? "1 battle" : $"{battles} battles")} in reach{(InReach(war).Count(x => Stop(x.At) != null) is > 0 and var there ? $", {there} of them at castles to travel to" : "")}{(SoonBurning(war).Length is > 0 and var soon ? $", {soon} burning {(soon == 1 ? "one" : "ones")} behind a map or two" : "")}. Once all three are open, or no battle is left, siege them.")
+            : open > 0 ? new("STAGE 2 of 2: siege the open castles", "No battle is left near your castles, so the closed ones do not matter now.")
+            : new("STAGE 1 of 2: find new battles", "All castles are closed and no battle near them is open.");
     }
 
     // ---- strategies ----
@@ -92,7 +95,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         if (sevira && war.Signets.All(x => x > 0))
             steps.Add(new("Fight Sevira", $"You hold all three Signets. An average kill is worth {Economy.D(eco.SeviraKill)}, the set sells for {Economy.D(eco.SignetSet)}.",
                 ["Put the three Signets in the map device at Sanguar Sanctuary"], At(war.Of(NodeKind.Sanctuary).FirstOrDefault())));
-        Fights(war, steps, 3, !castlePhase && war.Of(NodeKind.Battle).Any(x => x.Ready)); // no battle in reach: the open castles need not wait
+        Fights(war, steps, 3, !castlePhase && Fighting(war)); // no battle near: the open castles need not wait
 
         var held = Enumerable.Range(0, 3).Where(i => war.Signets[i] > 0).ToArray();
         if (!sevira && held.Length > 0)
@@ -116,27 +119,38 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         if (battlesFirst) Battle();
         foreach (var c in open)
             steps.Add(new(battlesFirst ? $"Then siege {c.Name}" : $"Siege {c.Name}", $"Open now{(battlesFirst ? ", but it can wait until all three are" : "")}. Drops {SignetOf(c)} and a vault. {EnemyText(war, c)}", CastleHow(war, c), [c.At]));
-        foreach (var c in FactionCastles(war).Where(x => x.Reach))
-            steps.Add(new($"Siege {c.Name} (faction war)", c.Need, ["Needs a siege weapon", "Win the battles next to it first if the game does not let you in", "You hold it for your faction: more item rarity and its Hunting Grounds"], [c.At]));
         if (!battlesFirst) Battle();
         if (look && !lookNow) steps.Add(Look(war));
 
         void Battle()
         {
-            foreach (var b in Battles(war).Take(Math.Max(1, ahead - open.Length)))
-                steps.Add(BattleStep(war, b, $"Battle at {b.Name}", eco.ArmyFor(Enemy(war, b)), true));
-            var ready = war.Of(NodeKind.Battle).Count(x => x.Ready);
-            if (ready < 3) steps.Add(Explore(war, ready));
+            var ready = InReach(war).Length;
+            var soon = BurningFirst(war) ? SoonBurning(war) : [];
+            var way = ready < 3 && soon.Length == 0 ? Explore(war, ready) : null;
+            // One far away only when there is nothing else to do: no castle to siege and no way to a battle nearby.
+            var left = ready + soon.Length > 0 ? Math.Max(1, ahead - open.Length) : 1;
+            if (ready + soon.Length > 0 || open.Length == 0 && way!.Targets.Length == 0)
+            {
+                // Burning ones that are open, then those behind a map or two, then the plain ones.
+                var list = ready > 0 || soon.Length == 0 ? Battles(war).ToArray() : [];
+                var burning = soon.Length > 0 ? list.TakeWhile(x => x.Burning).ToArray() : list;
+                foreach (var b in burning.Take(left)) Add(b);
+                left -= burning.Length;
+                var used = new HashSet<Pt>();
+                foreach (var x in soon)
+                    if (left > 0 && !x.Path.Any(used.Contains))
+                    {
+                        used.UnionWith(x.Path);
+                        steps.Add(SoonStep(war, x));
+                        left--;
+                    }
+                foreach (var b in list.Skip(burning.Length).Where(x => !used.Contains(x.At)).Take(Math.Max(0, left))) Add(b);
+            }
+
+            void Add(AtlasNode b) => steps.Add(BattleStep(war, b, $"Battle at {b.Name}", eco.ArmyFor(Enemy(war, b)), true));
+            if (way != null) steps.Add(way);
         }
     }
-
-    /// <summary>Castles of the faction war that belong to somebody else. Their garrisons are often far too strong for one player.</summary>
-    private static CastleNote[] FactionCastles(WarState war) =>
-        [.. war.Of(NodeKind.PlayerCastle).Where(x => x is { Ready: true, Hidden: false } && x.Territory != war.Faction).OrderBy(x => x.At.X).ThenBy(x => x.At.Y).Select(x =>
-        {
-            var need = war.RequiredPower.TryGetValue(x.At, out var asked) ? asked : war.EnemyPower.TryGetValue(x.At, out var enemy) ? Economy.Entry(enemy) : 0;
-            return new CastleNote(x.At, x.Name, need > 0 ? $"asks for {Economy.Num(need)} Power, you own {Economy.Num(war.OwnPower)}" : "hover it once to see what it asks for", need > 0 && war.OwnPower >= need);
-        })];
 
     private List<Step> Campaign(WarState war)
     {
@@ -153,7 +167,9 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         var steps = new List<Step>();
         if (war.Supplies < tuning.BattleSupplies)
             steps.Add(SupplyRun(war, "Not enough Supplies for a battle."));
-        var list = Battles(war, burningFirst: false).Take(3).ToArray();
+        var way = Fighting(war) ? null : Explore(war, 0);
+        if (way?.Targets.Length > 0) return [.. steps, way];
+        var list = Battles(war, burningFirst: false).Take(way == null ? 3 : 1).ToArray();
         foreach (var b in list)
         {
             var enemy = Enemy(war, b);
@@ -162,16 +178,17 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                 options.LowerEnemyPower ? "Tier 1 Waystone: this run is only for lowering enemy Power" : "Tier 15 Waystone with six modifiers",
                 $"Bring one stack of about {Economy.Num(Economy.Entry(enemy))} Power, two thirds of the enemy is the least the game accepts",
                 "Put it in a bottom corner, away from the fight, and kill the army yourself", Spoils,
-            ], [b.At]));
+            ], [b.At], Travel: Stop(b.At)));
         }
-        if (list.Length == 0) steps.Add(Explore(war, 0));
+        if (way != null) steps.Add(way);
         return steps;
     }
 
     private List<Step> BigArmy(WarState war)
     {
+        var way = Fighting(war) ? null : Explore(war, 0);
         var b = Battles(war).FirstOrDefault();
-        if (b == null) return [Explore(war, 0)];
+        if (b == null || way?.Targets.Length > 0) return [way ?? Explore(war, 0)];
         var power = 2 * Enemy(war, b);
         var steps = new List<Step> { BattleStep(war, b, $"Overwhelm {b.Name}", power, false) };
         if (war.OwnPower < power)
@@ -193,13 +210,17 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     // ---- building blocks ----
 
     private Step BattleStep(WarState war, AtlasNode b, string title, double army, bool beckon) => new(title,
-        (b.Burning ? "Burning swords: the enemy is about twice as strong, but Beckon Warlord is almost certain. " : beckon ? "Beckon Warlord appears in a third to a half of plain battles. " : "") + EnemyText(war, b),
+        (b.Burning ? "Burning swords: the enemy is half again as strong, but Beckon Warlord is almost certain. " : beckon ? "Beckon Warlord appears in a third to a half of plain battles. " : "") + (Stop(b.At) is { } stop ? $"At {stop.Name}, a castle of your faction: travel there with one click. " : Near(b.At) ? "" : $"Nothing nearer is open: about {Math.Round(Away(b.At) / ScreenWidth)} screens from your castles. ") + EnemyText(war, b),
         [
             "Tier 15+ Waystone with six modifiers and Tablets with item rarity",
             .. war.NeedSiege.Contains(b.At) ? new[] { SiegeHow } : [],
             $"Aim for about {Economy.Num(army)} Power",
             beckon ? "Last room: click Beckon Warlord BEFORE leaving, it reopens a castle" : "Take the Gold cache before leaving", Spoils,
-        ], [b.At]);
+        ], [b.At], Travel: Stop(b.At));
+
+    private Step SoonStep(WarState war, Soon x) => new($"Run {war.Nodes[x.Path[0]].Name}: {(x.Maps == 1 ? "opens" : "leads to")} burning {x.Battle.Name}",
+        $"{Maps(x.Maps)} before a battle with burning swords, where Beckon Warlord is almost certain. " + (Stop(x.Battle.At) is { } stop ? $"At {stop.Name}, a castle of your faction: travel there with one click. " : "") + EnemyText(war, x.Battle),
+        [$"Run the marked {(x.Maps == 1 ? "map" : "maps in order")}, then the battle"], x.Path, Travel: Stop(x.Battle.At));
 
     /// <summary>Only what is near the screen is known, so the player has to move the atlas to the castles.</summary>
     private static Step Look(WarState war)
@@ -224,37 +245,78 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     {
         var caches = war.Nodes.Values.Where(x => x.Ready && x.WarSupplies && x.Kind == NodeKind.Map).ToArray();
         if (caches.Length > 0)
-            return new("Refill Supplies", why + " War Supplies maps hold three caches, 10,000 to 12,000 on Tier 15.", ["Tier 15 Waystone with six modifiers, item rarity helps the caches"], [.. caches.Take(3).Select(x => x.At)]);
+            return new("Refill Supplies", why + " War Supplies maps hold three caches, 10,000 to 12,000 on Tier 15.", ["Tier 15 Waystone with six modifiers, item rarity helps the caches"], [.. caches.OrderBy(x => Away(x.At)).Take(3).Select(x => x.At)]);
         var path = war.Nodes.Values.Where(x => x.WarSupplies && !x.Completed).Select(x => Route(war, x.At)).Where(x => x.Length > 0).MinBy(x => x.Length) ?? [];
         return new("Refill Supplies", why + " Any Tier 15 map with six modifiers gives about 3,500 to 4,000.",
             [path.Length > 0 ? "The marked maps lead to the nearest War Supplies map" : "Run any map, all of them have a Supplies cache"], path);
     }
 
-    private static bool Fighting(WarState war) => war.Of(NodeKind.Battle).Any(x => x.Ready);
+    /// <summary>What the atlas shows from side to side, and how far a battle may be from the castles it opens to be offered: two of these screens.</summary>
+    private const double ScreenWidth = 42, Nearby = 2 * ScreenWidth;
 
-    private static Step Explore(WarState war, int ready)
+    /// <summary>From the nearest of the stronghold and the three castles; 0 while none of them is known.</summary>
+    private double Away(Pt at) => _homes.Length == 0 ? 0 : _homes.Min(x => x.Distance(at));
+    /// <summary>Near the own castles, or at one of the faction to which the player can travel at any time.</summary>
+    private bool Near(Pt at) => Away(at) <= Nearby || Stop(at) != null;
+    private HeldCastle? Stop(Pt at) => Away(at) > Nearby ? _war?.CastleAt(at) : null;
+    private WarState? _war;
+    private Pt[] _homes = [];
+    /// <summary>Open battles close to the castles, or one click away.</summary>
+    private AtlasNode[] InReach(WarState war) => [.. war.Of(NodeKind.Battle).Where(x => x.Ready && Near(x.At))];
+    private bool Fighting(WarState war) => InReach(war).Length > 0 || BurningFirst(war) && SoonBurning(war).Length > 0;
+
+    /// <summary>Burning battles are wanted, and the army is a match for them.</summary>
+    private bool BurningFirst(WarState war) => options.PreferBurning && war.Of(NodeKind.Battle).FirstOrDefault(x => x.Burning) is { } any && war.OwnPower >= Enemy(war, any);
+
+    /// <summary>Most maps to run for a burning battle that is still locked.</summary>
+    private const int MostMaps = 2;
+    private Soon[]? _soon;
+    /// <summary>Locked burning battles in reach that a map or two open, the fewest maps first. What a commander is opening already is left to them.</summary>
+    private Soon[] SoonBurning(WarState war) => _soon ??= [.. war.Of(NodeKind.Battle).Where(x => x is { Burning: true, Unlocked: false, Completed: false, Hidden: false } && Near(x.At))
+        .Select(x => new Soon(x, Route(war, x.At, MostMaps))).Where(x => x.Path.Length > 1 && !x.Path.Any(war.Trips.ContainsKey))
+        .OrderBy(x => x.Maps).ThenBy(x => Stop(x.Battle.At) is { } at && at.At == war.Here ? 0 : 1).ThenBy(x => Stop(x.Battle.At) != null ? 1 : 0)
+        .ThenBy(x => Stop(x.Battle.At) is { } castle ? castle.At.Distance(x.Battle.At) : Away(x.Battle.At)).ThenBy(x => x.Battle.At.X).ThenBy(x => x.Battle.At.Y)];
+
+    private Step Explore(WarState war, int ready)
     {
         // What a commander is opening already is left to them.
         bool Theirs(Pt at) => war.Trips.ContainsKey(at) || Fighting(war) && war.Ahead.Any(a => a.Contains(at));
-        var path = war.Of(NodeKind.Battle).Where(x => x is { Completed: false, Unlocked: false, Hidden: false }).Select(x => Route(war, x.At)).Where(x => x.Length > 0 && !x.Any(Theirs)).MinBy(x => x.Length) ?? [];
+        Pt[]? To(bool near) => war.Of(NodeKind.Battle).Where(x => x is { Completed: false, Unlocked: false, Hidden: false } && Near(x.At) == near).Select(x => Route(war, x.At)).Where(x => x.Length > 0 && !x.Any(Theirs)).MinBy(x => x.Length);
+        // Far away only while no battle at all is open.
+        var path = To(true) ?? (war.Of(NodeKind.Battle).Any(x => x.Ready) ? null : To(false)) ?? [];
         var goal = path.Length > 0 ? war.Nodes[path[^1]].Name : "";
         var beside = path.Length > 0 ? war.Links.GetValueOrDefault(path[0], []).Select(x => war.Nodes.GetValueOrDefault(x)).Where(x => x is { Completed: true, Name: not "" }).MinBy(x => x!.Kind == NodeKind.Outpost ? 1 : 0)?.Name : null;
         return new(goal == "" ? "Open the way to more battles" : $"Run {war.Nodes[path[0]].Name}: opens the way to {goal}",
-            (ready == 0 ? "No battle can be reached now." : $"Only {(ready == 1 ? "one battle" : $"{ready} battles")} left in reach.")
-                + (goal == "" ? "" : $" {Maps(path.Length - 1)} to run before it{(beside == null ? "" : $", the first is next to {beside}, which you have finished")}. How far away they are on the atlas does not matter."),
+            (ready == 0 ? "No battle near your castles is open now." : $"Only {(ready == 1 ? "one battle" : $"{ready} battles")} left near your castles.")
+                + (goal == "" ? "" : $" {Maps(path.Length - 1)} to run before it{(beside == null ? "" : $", the first is next to {beside}, which you have finished")}."),
             [goal != "" ? $"Run the marked maps in order, they lead to {goal}" : "Explore towards crossed swords on the atlas, or start at the centre of a castle of your faction"], path, Way: true);
     }
 
+    /// <summary>Those near the castles, burning ones first because they reopen a castle most reliably, then the nearest. Far ones only when there is none.</summary>
     private IEnumerable<AtlasNode> Battles(WarState war, bool burningFirst = true)
     {
         var strong = burningFirst && options.PreferBurning;
-        // Without troops for a doubled enemy the plain battles go first.
-        return war.Of(NodeKind.Battle).Where(x => x.Ready)
-            .OrderBy(x => strong && x.Burning && war.OwnPower >= eco.ArmyFor(Enemy(war, x)) ? 0 : x.Burning ? 2 : 1)
-            .ThenBy(x => Enemy(war, x)).ThenBy(x => Home(war).Distance(x.At)).ThenBy(x => x.At.X).ThenBy(x => x.At.Y);
+        // Without troops for the stronger enemy the plain battles go first.
+        var near = InReach(war);
+        var company = new Dictionary<Pt, (int Burning, int All)>();
+        return (near.Length > 0 ? near : war.Of(NodeKind.Battle).Where(x => x.Ready)).OrderBy(x => near.Length > 0 ? 0 : Screens(x))
+            .ThenBy(x => strong && x.Burning && war.OwnPower >= Enemy(war, x) ? 0 : x.Burning ? 2 : 1)
+            .ThenBy(x => Stop(x.At) is { } at && at.At == war.Here ? 0 : 1).ThenBy(Screens)
+            .ThenByDescending(x => Company(x).Burning).ThenByDescending(x => Company(x).All).ThenBy(x => Stop(x.At)?.At.X).ThenBy(x => Stop(x.At)?.At.Y)
+            .ThenBy(x => Math.Round(Enemy(war, x) / 1000)).ThenBy(x => Stop(x.At)?.At.Distance(x.At) ?? Away(x.At)).ThenBy(x => x.At.X).ThenBy(x => x.At.Y);
+        // Travelling comes after the battles at home, and all castles of the faction are equally far.
+        int Screens(AtlasNode x) => Stop(x.At) != null ? (int)(Nearby / ScreenWidth) + 1 : (int)(Away(x.At) / ScreenWidth);
+        // Where many battles are, one journey is enough for all of them: first everything at the castle in sight, then the one with the most.
+        (int Burning, int All) Company(AtlasNode x)
+        {
+            if (Stop(x.At) is not { } castle) return default;
+            if (company.TryGetValue(castle.At, out var n)) return n;
+            var there = war.BattlesAt(castle);
+            return company[castle.At] = (there.Count(b => b.Burning), there.Length);
+        }
     }
 
-    private double Enemy(WarState war, AtlasNode n) => war.EnemyPower.TryGetValue(n.At, out var p) ? p : eco.ExpectedEnemy(war);
+    private double Enemy(WarState war, AtlasNode n) => eco.ExpectedEnemy(war, n);
     private static int Known(WarState war, AtlasNode n) => war.EnemyPower.GetValueOrDefault(n.At, int.MaxValue);
     private static string EnemyText(WarState war, AtlasNode n) => war.EnemyPower.TryGetValue(n.At, out var p) ? $"Enemy Power {Economy.Num(p)}." : "Enemy Power unknown: hover the node once.";
     private static Pt Home(WarState war) => war.Of(NodeKind.Bastion).FirstOrDefault()?.At ?? default;
@@ -268,8 +330,10 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     private static Pt[] PathOrNode(WarState war, AtlasNode n) => n.Unlocked ? [n.At] : Route(war, n.At) is { Length: > 0 } r ? r : [n.At];
 
     /// <summary>Fewest maps to run from one that is open now up to the target, in running order and including both ends.</summary>
-    public static Pt[] Route(WarState war, Pt target)
+    /// <param name="most">No more maps than this before the target.</param>
+    public static Pt[] Route(WarState war, Pt target, int most = int.MaxValue)
     {
+        var steps = new Dictionary<Pt, int> { [target] = 0 };
         var next = new Dictionary<Pt, Pt> { [target] = target };
         var queue = new Queue<Pt>([target]);
         while (queue.TryDequeue(out var at))
@@ -281,9 +345,13 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                 return [.. path];
             }
             if (next.Count > 4000) break;
+            if (steps[at] >= most) continue;
             foreach (var to in war.Links.GetValueOrDefault(at, []))
                 if (war.Nodes.TryGetValue(to, out var m) && m is { Completed: false, Hidden: false } && next.TryAdd(to, at))
+                {
+                    steps[to] = steps[at] + 1;
                     queue.Enqueue(to);
+                }
         }
         return [];
     }
@@ -302,7 +370,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     }
 
     /// <summary>A scout needs troops for a few maps at a time, not for a day of farming.</summary>
-    private int BuyFor => options.Scout ? Math.Min(5, tuning.BuyFor) : tuning.BuyFor;
+    private int BuyFor => options.Scout && !options.Recruit ? Math.Min(5, tuning.BuyFor) : tuning.BuyFor;
 
     /// <param name="way">Where the player is going next: of outposts with the same price the one closest to it is named first.</param>
     public (string Text, Pt[] Targets) BuyAdvice(WarState war, Pt[]? way = null)
@@ -334,7 +402,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             var full = hold.HoursToCap < 0.5;
             list.Add(new($"Hire {Economy.Num(war.Waiting.Sum(x => x.Count))} recruits ({Economy.Num(war.WaitingPower)} Power)",
                 full ? "Production has stopped: the barracks are full." : hold.HoursWaiting > 0 ? $"{hold.HoursWaiting:0.#} h of production waiting, full in {hold.HoursToCap:0.#} h." : "They wait in the stronghold.",
-                full || war.OwnPower < eco.OwnArmyNeed(war), []));
+                full || war.OwnPower < eco.OwnArmyNeed(war), At(war.Of(NodeKind.Bastion).FirstOrDefault())) { Hire = true });
         }
         if (hold.Next is { } next)
             list.Add(new($"Build {next.Name}", hold.NextWhy + (war.Supplies < next.Supplies ? $", {Economy.Num(next.Supplies - war.Supplies)} Supplies short" : ""), false, []));
@@ -346,13 +414,13 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             list.Add(new($"Only {war.HighWaystones} Tier 15+ Waystones seen", "A full cycle takes six. Open your Waystone tab once to count the rest.", true, []));
         var hunts = war.Nodes.Values.Where(x => x.Ready && x.HuntingGround).ToArray();
         if (hunts.Length > 0)
-            list.Add(new($"{hunts.Length} Hunting Grounds open", "Each can be run once while your faction holds the castle next to it.", false, [.. hunts.Select(x => x.At)]));
+            list.Add(new($"{hunts.Length} Hunting Grounds open", "Each can be run once while your faction holds the castle next to it.", false, [.. hunts.OrderBy(x => Away(x.At)).Select(x => x.At)]));
         if (id is not (StrategyId.SignetLoop or StrategyId.SeviraLoop) && war.Signets.Any(x => x > 0))
             list.Add(new("You have Signets", $"A set of three sells for {Economy.D(eco.SignetSet)}.", false, []));
         var buy = BuyAdvice(war, way);
         if (buy.Targets.Length > 0)
-            // An arrow only when a fight waits that the troops, with those to hire in the stronghold, are too few for.
-            list.Add(new("Buy troops", buy.Text, war.OwnPower + war.WaitingPower < eco.ArmyFor(eco.ExpectedEnemy(war)) && war.Nodes.Values.Any(x => x is { Ready: true, Kind: NodeKind.Battle or NodeKind.StoryCastle }), buy.Targets));
+            // An arrow only when a fight waits that the troops, with those to hire in the stronghold, are too few for, or when the commanders open outposts for this.
+            list.Add(new("Buy troops", buy.Text, war.OwnPower + war.WaitingPower < eco.ArmyFor(eco.ExpectedEnemy(war)) && war.Nodes.Values.Any(x => x is { Ready: true, Kind: NodeKind.Battle or NodeKind.StoryCastle }) || options.Recruit, buy.Targets));
         return list;
     }
 
@@ -454,9 +522,9 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         // Outwards: a step away from the centre of the atlas outweighs two and a half steps of walking.
         // A map that opens an outpost is worth a detour: that is where the next troops come from.
         const double perNewMap = 2, outward = 2.5, perOutpost = 4;
-        if (war.AheadOutward != options.Outward || war.AheadScout != scouting)
+        if (war.AheadOutward != options.Outward || war.AheadScout != scouting || war.AheadRecruit != options.Recruit)
         {
-            (war.AheadOutward, war.AheadScout) = (options.Outward, scouting);
+            (war.AheadOutward, war.AheadScout, war.AheadRecruit) = (options.Outward, scouting, options.Recruit);
             war.Compass = null;
             foreach (var x in war.Ahead) x.Clear();
         }
@@ -486,14 +554,17 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             }
         foreach (var x in scouting ? war.Ahead : [])
             if (Enumerable.Range(1, Math.Max(0, x.Count - 1)).FirstOrDefault(k => !war.Trips.ContainsKey(x[k]) && x[k].Distance(x[k - 1]) > Far * 2) is > 0 and var jump) x.RemoveRange(jump, x.Count - jump);
-        var places = scouting ? Places(war, taken) : [];
-        if (scouting && war.Compass == null && routes.Length == 3 && places.Any(x => x.Fog))
+        var places = scouting ? Places(war, taken, options.Recruit) : [];
+        // Troops are fetched from the nearest outposts, wherever they lie. Sides of the world are for finding battles.
+        if (scouting && !options.Recruit && war.Compass == null && routes.Length == 3 && places.Any(x => x.Fog))
         {
             Pt[] known = [.. war.Nodes.Values.Where(x => x.Completed).Select(x => x.At)];
             if (known.Length > 0) war.Compass = Compass.Share(new((int)known.Average(x => x.X), (int)known.Average(x => x.Y)), [.. routes.OrderBy(x => x.Commander).Select(x => x.Start)], [.. places.Where(x => x.Fog).Select(x => x.Goals[0])]);
             foreach (var x in war.Ahead) x.RemoveAll(a => !war.Trips.ContainsKey(a));
         }
-        var compass = scouting ? war.Compass : null;
+        var compass = scouting && !options.Recruit ? war.Compass : null;
+        // The outposts next to each map.
+        var outposts = places.Where(x => x.Troops > 0).SelectMany(p => p.Ways.Where(w => w.Value.Steps == 1).Select(w => (w.Key, Place: p))).GroupBy(x => x.Key).ToDictionary(g => g.Key, g => g.Select(x => x.Place).ToArray());
         // Who goes where already: the last map of the route tells.
         var bound = new Dictionary<Place, int>();
         for (var i = 0; scouting && i < 3; i++)
@@ -524,10 +595,21 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         // The walk and half an hour for each map, and a map less for every further battle that lies there: as many battles as possible are to be
         // opened. Unknown ground comes after all of them, best where the next battles are close. Everybody keeps to their own side of the world and
         // goes to another only when nothing at all is left there. Up to three maps are worth it not to follow another commander.
-        double ScoutCost(Place p, Pt entry, Pt from, int who, Pt[] others) => entry.Distance(from) + Routes.ClearMinutes * p.Ways[entry].Steps
-            + (p.Fog ? 400 + 2 * p.Next - Math.Min(12, p.Worth) : -Routes.ClearMinutes * (Math.Min(6, p.Worth) - 1))
+        // For outposts it is the time for each one that opens on the way, and good soldiers count for more.
+        double ScoutCost(Place p, Pt entry, Pt from, int who, Pt[] others) => (entry.Distance(from) + Routes.ClearMinutes * p.Ways[entry].Steps) / (p.Troops > 0 ? Gain(p, entry) : 1)
+            + (p.Fog ? 400 + 2 * p.Next - Math.Min(12, p.Worth) : p.Troops > 0 ? 0 : -Routes.ClearMinutes * (Math.Min(6, p.Worth) - 1))
             + (compass == null ? 0 : (compass.Own(who, p.Goals[0]) ? 0 : 1000) - (p.Fog ? 0.5 * compass.Out(who, p.Goals[0]) : 0))
             + 90 * Math.Max(0, 1 - others.Select(x => x.Distance(entry)).DefaultIfEmpty(1000).Min() / 45);
+        // Outposts that open on the way to this one and have no commander yet, each worth half to one and a half by the Power of a soldier.
+        double Gain(Place p, Pt entry)
+        {
+            var found = new HashSet<Pt>();
+            var sum = 0.0;
+            for (var at = entry; !p.Goals.Contains(at); at = p.Ways[at].Next)
+                foreach (var q in outposts.GetValueOrDefault(at, []))
+                    if ((q == p || !bound.ContainsKey(q)) && found.Add(q.Goals[0])) sum += q.Troops;
+            return Math.Max(0.1, sum);
+        }
         Pt[] Others(int who) => [.. routes.Where(x => x.Commander != who).Select(x => x.Start).Concat(war.Trips.Where(x => x.Value.Owner != who).Select(x => x.Key))
             .Concat(war.Ahead.Where((_, o) => o != who).SelectMany(x => x)).Concat(bound.Where(x => x.Value != who).Select(x => x.Key.Goals[0]))];
         // Every place goes to the commander who opens it soonest.
@@ -596,9 +678,11 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                     var origin = opened >= 0 ? ahead[opened] : route.Start;
                     var towards = ahead.Skip(opened + 1).Where(a => a.Distance(origin) >= 10).Select(a => (Pt?)a).FirstOrDefault();
                     bool Onwards(Pt x) => ahead.Count == 0 || x.Distance(origin) >= from.Distance(origin) - 3 && (towards is not { } t || Compass.Turn(origin, t, x) <= 40);
+                    // The last map before the place itself.
+                    Pt Last(Place p, Pt at) { while (p.Ways[at].Steps > 1) at = p.Ways[at].Next; return at; }
                     var others = Others(i);
                     var (place, entry) = places.Where(p => !Done(p) && (!bound.TryGetValue(p, out var who) || who == i) && (ahead.Count == 0 || compass == null || compass.Own(i, p.Goals[0])))
-                        .SelectMany(p => offered.Where(x => p.Ways.ContainsKey(x.At) && (!p.Fog || Onwards(x.At))).Select(x => (Place: p, Entry: x.At)))
+                        .SelectMany(p => offered.Where(x => p.Ways.ContainsKey(x.At) && (!p.Fog || Onwards(x.At) && Onwards(Last(p, x.At)))).Select(x => (Place: p, Entry: x.At)))
                         .OrderBy(x => bound.ContainsKey(x.Place) ? 0 : 1).ThenBy(x => ScoutCost(x.Place, x.Entry, from, i, others)).ThenBy(x => x.Entry.X).ThenBy(x => x.Entry.Y).FirstOrDefault();
                     if (place == null) return;
                     bound[place] = i;
@@ -610,6 +694,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                         beyond.Remove(at);
                         ahead.Add(at);
                         Open(at);
+                        foreach (var p in outposts.GetValueOrDefault(at, [])) bound.TryAdd(p, i);
                     }
                     if (ahead.Count == length) return;
                 }
@@ -637,11 +722,17 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                 }
                 return found.Count;
             }
-            if (!scouting && !settled && ahead.Count - before > 1)
+            if ((!scouting || options.Recruit) && !settled && ahead.Count - before > 1)
             {
-                var way = Routes.Order(war, before > 0 ? ahead[before - 1] : route.Start, [.. ahead.Skip(before)]);
-                ahead.RemoveRange(before, ahead.Count - before);
-                ahead.AddRange(way);
+                var from = before > 0 ? ahead[before - 1] : route.Start;
+                Pt[] found = [.. ahead.Skip(before)];
+                var way = Routes.Order(war, from, found);
+                // The best outposts come first, unless that costs a longer walk.
+                if (!scouting || Routes.Length(from, found) - Routes.Length(from, way) >= Routes.WorthIt)
+                {
+                    ahead.RemoveRange(before, ahead.Count - before);
+                    ahead.AddRange(way);
+                }
             }
             while (!scouting && ahead.Count < most)
             {
@@ -661,8 +752,8 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             var (take, add) = route.Actual != null ? Routes.Mend(route.Actual, ahead) : ([], fresh);
             var mine = bound.Where(x => x.Value == i).Select(x => x.Key).ToArray();
             var battles = mine.Where(x => !x.Fog).Sum(x => x.Goals.Count(g => war.Nodes[g].Kind == NodeKind.Battle));
-            var goal = string.Join(", ", mine.OrderBy(x => x.Fog).Select(x => x.Name).Distinct()) + (battles > 1 ? $" ({battles} battles)" : "");
-            result[k] = route with { Goal = goal, Side = compass?.Name(i) ?? "", Plan = [.. ahead], Out = take, Add = add,
+            var goal = string.Join(", ", mine.OrderBy(x => x.Fog).ThenByDescending(x => x.Troops).Select(x => x.Name).Distinct()) + (battles > 1 ? $" ({battles} battles)" : "");
+            result[k] = route with { Goal = goal, Outposts = mine.Count(x => x.Troops > 0), Side = compass?.Name(i) ?? "", Plan = [.. ahead], Out = take, Add = add,
                 Later = [.. add.Where(x => !take.Contains(x) && (war.CanSend.Count > 0 && !war.CanSend.Contains(x) && !(scouting && war.Nodes.TryGetValue(x, out var n) && Offered(n)) || !Opened(x, false)))] };
             if (fresh.Length > 0) plans[i] = plans[i] with { First = list.Count + 1, Send = fresh.Length };
             list.AddRange(fresh);
@@ -676,19 +767,24 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     private const double Together = 10;
 
     /// <summary>Locked battles and castles close together, and for every map around them how many maps it takes to get there.</summary>
-    private sealed record Place(string Name, int Worth, bool Fog, double Next, Pt[] Goals, Dictionary<Pt, (int Steps, Pt Next)> Ways);
+    /// <param name="Troops">What an outpost is worth, 0 for other places.</param>
+    private sealed record Place(string Name, int Worth, bool Fog, double Next, Pt[] Goals, Dictionary<Pt, (int Steps, Pt Next)> Ways, double Troops = 0);
 
     /// <summary>
     /// Places nobody has a way to yet. Where a battle is open, or the player is heading, there is nothing to scout: winning there opens the rest.
     /// </summary>
-    private static List<Place> Places(WarState war, HashSet<Pt> taken)
+    /// <param name="recruit">Outposts instead of battles, as long as a commander can open any.</param>
+    private static List<Place> Places(WarState war, HashSet<Pt> taken, bool recruit = false)
     {
         var goals = war.Nodes.Values.Where(x => x is { Kind: NodeKind.Battle or NodeKind.PlayerCastle, Unlocked: false, Completed: false, Hidden: false }).OrderBy(x => x.Kind == NodeKind.PlayerCastle ? 0 : 1).ThenBy(x => x.At.X).ThenBy(x => x.At.Y).ToList();
         Pt[] known = [.. war.Of(NodeKind.Battle).Where(x => x.Ready).Select(x => x.At), .. goals.Where(x => taken.Contains(x.At)).Select(x => x.At)];
         goals.RemoveAll(x => known.Any(k => k.Distance(x.At) <= Together));
         Pt[] ahead = [.. war.Nodes.Values.Where(x => x is { Hidden: true, Completed: false, Kind: NodeKind.Battle }).Select(x => x.At)];
         var list = new List<Place>();
-        while (goals.Count > 0) Add(goals, false, Scouted);
+        // Each outpost for itself, and only from close by: there are many.
+        if (recruit)
+            foreach (var x in war.Of(NodeKind.Outpost).Where(x => x is { Unlocked: false, Completed: false, Hidden: false }).OrderBy(x => x.At.X).ThenBy(x => x.At.Y).ToArray()) Add([x], false, 4);
+        while (goals.Count > 0 && !list.Any(x => x.Troops > 0)) Add(goals, false, Scouted);
         // The edge of the known atlas comes after that: what lies behind it is not told, and not where.
         var fog = war.Nodes.Values.Where(x => x.Hidden && war.Links.GetValueOrDefault(x.At, []).Any(y => war.Nodes.TryGetValue(y, out var n) && !n.Hidden && ForScouts(n))).OrderBy(x => x.At.X).ThenBy(x => x.At.Y).ToList();
         while (fog.Count > 0) Add(fog, true, 4);
@@ -706,7 +802,8 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
                     foreach (var to in war.Links.GetValueOrDefault(from.At, []).OrderBy(x => x.X).ThenBy(x => x.Y))
                         if (!taken.Contains(to) && !war.Refused.Contains(to) && war.Nodes.TryGetValue(to, out var n) && !n.Hidden && ForScouts(n) && ways.TryAdd(to, (from.Steps + 1, from.At)))
                             queue.Enqueue((to, from.Steps + 1));
-            if (ways.Count > 0) list.Add(new(fog ? "unexplored ground" : first.Name, all.Length + (!fog && first.Kind == NodeKind.PlayerCastle ? 3 : 0), fog, fog && ahead.Length > 0 ? Math.Min(80, ahead.Min(x => x.Distance(first.At))) : 80, all, ways));
+            if (ways.Count > 0) list.Add(new(fog ? "unexplored ground" : first.Recruit?.Name ?? first.Name, all.Length + (!fog && first.Kind == NodeKind.PlayerCastle ? 3 : 0), fog, fog && ahead.Length > 0 ? Math.Min(80, ahead.Min(x => x.Distance(first.At))) : 80, all, ways,
+                !fog && first.Kind == NodeKind.Outpost ? Math.Clamp((first.Recruit?.BasePower ?? 0) * (first.Recruit?.Rank ?? 1) / 8, 0.5, 1.5) : 0));
         }
     }
 

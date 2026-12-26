@@ -11,11 +11,7 @@
     <EmbedAllSources>true</EmbedAllSources>
     <RootNamespace>ConquerorsGuide</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="*.cs" />
-  </ItemGroup>
   <ItemGroup>
     <Reference Include="ExileCore2">
       <HintPath>$(exileCore2Package)\ExileCore2.dll</HintPath>
@@ -31,7 +27,7 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Hexa.NET.ImGui" />

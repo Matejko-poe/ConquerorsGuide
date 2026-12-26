@@ -11,7 +11,7 @@ namespace ConquerorsGuide;
 public sealed record GuideView(WarState War, Plan Plan, List<StrategyInfo> Strategies, StrongholdView Hold, List<RunRecord> Runs, string Notice, double ExaltsPerDivine);
 
 /// <summary>Cards with the few things to do now. The reasons are in the tooltips, every part folds away.</summary>
-public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mover)
+public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mover, CastleTravel travel)
 {
     private static readonly Vector4 Good = new(0.45f, 0.93f, 0.55f, 1), Warn = new(1f, 0.78f, 0.35f, 1), Bad = new(1f, 0.45f, 0.4f, 1), Dim = new(0.6f, 0.63f, 0.69f, 1), Plain = new(0.92f, 0.93f, 0.95f, 1),
         Gold = new(0.93f, 0.76f, 0.44f, 1), Ground = new(0.045f, 0.052f, 0.07f, 1), Raised = new(0.095f, 0.108f, 0.14f, 1), Edge = new(0.24f, 0.26f, 0.32f, 1);
@@ -53,13 +53,13 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         ImGui.PopStyleColor(Colours.Length);
     }
 
-    /// <summary>What the troop mover is doing. The mouse goes through it.</summary>
-    public void Working()
+    /// <summary>What is being done with the mouse. The mouse goes through it.</summary>
+    public void Working(Hand hand)
     {
         var view = ImGui.GetMainViewport();
         ImGui.SetNextWindowPos(view.Pos + new Vector2(view.Size.X / 2, 60), ImGuiCond.Always, new Vector2(0.5f, 0));
         if (ImGui.Begin("Conquerors Guide: troops", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoSavedSettings))
-            Text(mover.Busy ? Warn : mover.Good ? Good : Bad, mover.Note);
+            Text(hand.Busy ? Warn : hand.Good ? Good : Bad, hand.Note);
         ImGui.End();
     }
 
@@ -70,6 +70,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         if (!settings.Window.Small.Value) OnAtlas();
         if (view.Notice != "") Text(Warn, view.Notice);
         Now(view);
+        if (!settings.Window.Small.Value) Travel(view.War, view.Plan.Soon);
         Commanders(view);
         if (!settings.Window.Small.Value)
         {
@@ -116,11 +117,11 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
     {
         var m = settings.Marks;
         Text(Dim, "Show on the atlas");
-        Chip("Goals", Tint(m.Now.Value), m.ShowGoals, "Numbered castles and battles, and the castles of the faction war near you", true);
+        Chip("Goals", Tint(m.Now.Value), m.ShowGoals, "Numbered castles and battles", true);
         Chip("Castle lines", Tint(m.Now.Value), m.ShowLines, "Lines from the middle of the screen to the castles to siege or to look at: move the atlas along them");
         for (var i = 0; i < 3; i++) Chip($"{i + 1} {Planner.CommanderNames[i]}", Tint(m.Commander(i)), m.ShowCommander(i), "Route, numbers and orders of this commander");
         Chip("Loot", Tint(m.Later.Value), m.ShowLoot, "Maps where loot of a commander waits");
-        Chip("Buy", Tint(m.Side.Value), m.ShowUpkeep, "Outposts worth buying from");
+        Chip("Buy", Tint(m.Side.Value), m.ShowUpkeep, "Outposts worth buying from, and the stronghold when recruits wait there");
         Chip("Keep", Bad, m.ShowAvoid, "Red x: maps too good for a commander");
         ImGui.Spacing();
     }
@@ -150,7 +151,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             if (steps.Length == 0) { Text(Dim, "Nothing to do right now."); return; }
             var step = steps[0];
             Text(Dim, "NOW");
-            if (step.Targets.Length > 0 && settings.Marks.ShowGoals.Value) Right(Dim, war.AtlasOpen ? "follow the arrow to 1" : "open the atlas for the way");
+            if (step.Targets.Length > 0 && settings.Marks.ShowGoals.Value) Right(Dim, war.AtlasOpen ? step.Travel != null && !war.NowInSight ? "travel there first" : "follow the arrow to 1" : "open the atlas for the way");
             Big(1.25f, Good, numbers[0] + step.Title);
             if (Fight(step) && war.Nodes[step.Targets[0]] is var n)
             {
@@ -160,17 +161,14 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
                 if (n.Burning) Badge(false, "Burning: Beckon likely", Bad);
             }
             else if (step.Why != "") Text(Dim, step.Why);
+            if (step.Travel is { } castle && !war.NowInSight && GoldButton($"TRAVEL TO {castle.Name.ToUpperInvariant()}###travelnow", "Moves the atlas to this castle of your faction, the battle is next to it.\nMoves the mouse for you: let go of it until it is done. Esc stops it", war.AtlasOpen, true)) travel.Travel(castle);
+            if (step.Travel is { } there && war.BattlesAt(there) is { Length: > 0 } battles) Text(Dim, $"Open there: {Count(battles)}");
             if (!settings.Window.Small.Value && !Fight(step)) Todo(step, Plain);
         });
-        foreach (var u in view.Plan.Upkeep.Where(x => x.Urgent && x.Title != "Buy troops"))
+        foreach (var u in view.Plan.Upkeep.Where(x => x.Urgent && !x.Hire && x.Title != "Buy troops"))
         {
             Text(Bad, "! " + u.Title);
             Tip(u.Detail);
-        }
-        foreach (var c in view.Plan.Castles?.Where(x => !x.Reach) ?? [])
-        {
-            Text(Dim, $"{c.Name} (faction war): {c.Need}");
-            Tip("Marked on the atlas. Its garrison is made of the armies of other players, often hundreds of thousands of Power");
         }
         if (steps.Length < 2 || !Section("NEXT STEPS", settings.Window.StepsOpen)) return;
         for (var i = 1; i < steps.Length; i++)
@@ -195,6 +193,65 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         }
     }
 
+    /// <summary>Castles of the faction as places to travel to, those with the most to do first.</summary>
+    private void Travel(WarState war, Soon[] soon)
+    {
+        if (war.Faction == "" || !Section("TRAVEL TO YOUR CASTLES", settings.Window.TravelOpen)) return;
+        const string hands = "Moves the mouse for you: let go of it until it is done. Esc stops it";
+        ImGui.BeginDisabled(!war.AtlasOpen);
+        if (ImGui.Button(war.Castles.Length == 0 ? "READ AND SCAN MY CASTLES###scan" : $"SCAN ALL {war.Castles.Length} CASTLES###scan", new Vector2(-1, 0))) travel.Scan();
+        ImGui.EndDisabled();
+        Tip($"Clicks each castle in the Faction Influence Panel and remembers the open battles around it, a few seconds for each.\nA scan that was stopped goes on where it ended.\n{hands}");
+        if (war.Castles.Length == 0)
+        {
+            Text(Dim, "Castles of your faction are not known yet. Scan them, or open the Faction Influence Panel once: the button with the crossed swords on the left edge of the atlas.");
+            return;
+        }
+        var later = soon.Where(x => war.CastleAt(x.Battle.At) != null).ToLookup(x => war.CastleAt(x.Battle.At)!);
+        var all = war.Castles.Select(x => (Castle: x, Battles: war.BattlesAt(x))).Where(x => x.Battles.Length > 0 || later.Contains(x.Castle))
+            .OrderByDescending(x => x.Battles.Count(b => b.Burning)).ThenBy(x => later[x.Castle].Select(l => l.Maps).DefaultIfEmpty(99).Min()).ThenByDescending(x => x.Battles.Length).ThenBy(x => x.Castle.Name, StringComparer.Ordinal).ToArray();
+        Text(Dim, all.Length == 0 ? "No open battle is known around them: scan them" : $"Open around {all.Length} of them: {Count([.. all.SelectMany(x => x.Battles)])}");
+        if (war.Castles.Sum(war.DoneBy) is > 0 and var won) Text(Dim, $"Won by you: {won}");
+        foreach (var (castle, battles) in all.Take(_allCastles ? all.Length : ShownCastles))
+        {
+            ImGui.BeginDisabled(!war.AtlasOpen);
+            if (ImGui.SmallButton($"TRAVEL###to{castle.Name}")) travel.Travel(castle);
+            ImGui.EndDisabled();
+            Tip(war.AtlasOpen ? $"Moves the atlas to {castle.Name}. {hands}" : "Open the atlas first");
+            ImGui.SameLine();
+            Text(Plain, castle.Name);
+            Tip(string.Join("\n", battles.OrderByDescending(x => x.Burning).Select(x => x.Name + (x.Burning ? "  (burning swords)" : "")))
+                + string.Concat(later[castle].Select(x => $"\n{x.Battle.Name}  (burning swords, after {(x.Maps == 1 ? "1 map" : $"{x.Maps} maps")})"))
+                + (war.DoneBy(castle) is > 0 and var done ? $"\nWon by you: {done}" : "") + (war.SeenAt.TryGetValue(castle.At, out var seen) ? $"\nScanned {seen:MM-dd HH:mm}" : ""));
+            var burning = battles.Count(x => x.Burning);
+            Right(burning > 0 ? Bad : Dim, burning > 0 ? $"{burning} burning of {battles.Length}" : later[castle].Any() ? later[castle].Min(x => x.Maps) is 1 ? "burning in 1 map" : $"burning in {later[castle].Min(x => x.Maps)} maps" : Count(battles));
+        }
+        if (all.Length > ShownCastles && ImGui.SmallButton(_allCastles ? "Show fewer###castles" : $"Show {all.Length - ShownCastles} more###castles")) _allCastles = !_allCastles;
+    }
+
+    private static string Count(AtlasNode[] battles) =>
+        (battles.Length == 1 ? "1 battle" : $"{battles.Length} battles") + (battles.Count(x => x.Burning) is > 0 and var burning ? $", {burning} burning" : "");
+
+    private const int ShownCastles = 5;
+    private bool _allCastles;
+
+    /// <summary>The button of something the plugin does with the mouse. It blinks when that is the next thing to do.</summary>
+    private static bool GoldButton(string label, string tip, bool enabled = true, bool blink = false)
+    {
+        // Once a second, between a dark and a bright gold.
+        var light = blink && enabled ? 0.5f + 0.5f * MathF.Sin(Environment.TickCount64 % 1000 / 1000f * MathF.Tau) : 0;
+        ImGui.PushStyleColor(ImGuiCol.Button, blink && enabled ? Vector4.Lerp(Gold with { W = 0.45f }, new Vector4(1, 0.93f, 0.6f, 1), light) : Gold with { W = 0.85f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Gold);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, Gold with { W = 0.7f });
+        ImGui.PushStyleColor(ImGuiCol.Text, Ground);
+        ImGui.BeginDisabled(!enabled);
+        var pressed = ImGui.Button(label, new Vector2(-1, ImGui.GetFrameHeight() * 1.25f));
+        ImGui.EndDisabled();
+        ImGui.PopStyleColor(4);
+        Tip(enabled ? tip : "Open the atlas first");
+        return pressed;
+    }
+
     private void Commanders(GuideView view)
     {
         var war = view.War;
@@ -202,24 +259,15 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         var moves = Troops.Moves(view.Plan.Commanders, war.Mine, war.Armies);
         if (moves.Length > 0)
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, Gold with { W = 0.85f });
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Gold);
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, Gold with { W = 0.7f });
-            ImGui.PushStyleColor(ImGuiCol.Text, Ground);
-            var pressed = ImGui.Button($"HAND OUT SPARE TROOPS ({moves.Length})###handout", new Vector2(-1, ImGui.GetFrameHeight() * 1.25f));
-            ImGui.PopStyleColor(4);
-            Tip("Moves the mouse for you: let go of it until it is done. Esc stops it.\n" + string.Join("\n", moves.Select(x =>
-                $"{x.Commander + 1} {Planner.CommanderNames[x.Commander]}: {(x.Join ? $"join the stacks of {x.Name}" : $"+{x.Count} {x.Name}")}")));
-            if (pressed) mover.Start(moves);
+            if (GoldButton($"HAND OUT SPARE TROOPS ({moves.Length})###handout", "Moves the mouse for you: let go of it until it is done. Esc stops it.\n" + string.Join("\n", moves.Select(x =>
+                $"{x.Commander + 1} {Planner.CommanderNames[x.Commander]}: {(x.Join ? $"join the stacks of {x.Name}" : $"+{x.Count} {x.Name}")}")))) mover.Start(moves);
         }
+        Work();
         for (var i = 0; i < view.Plan.Commanders.Length; i++) Commander(view, i);
         if (settings.Window.Small.Value) return;
 
         var outward = settings.Strategy.Outward.Value;
         if (!view.Plan.Scouting && ImGui.Checkbox("Lead them away from the centre", ref outward)) settings.Strategy.Outward.Value = outward;
-        var scout = settings.Strategy.Scout.Value;
-        if (ImGui.Checkbox("Only scout, no maps for loot", ref scout)) settings.Strategy.Scout.Value = scout;
-        Tip("No maps for loot. Each goes to a side of the atlas of their own, opens the way to battles and castles there and uncovers new ground");
         if (view.Plan.Scouting && war.Compass != null)
         {
             if (ImGui.SmallButton("Share out the directions anew")) war.Compass = null;
@@ -227,11 +275,37 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         }
         var loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.Name).ToArray();
         if (loot.Length > 0 && !view.Plan.Scouting) Text(Good, $"Loot waits: {string.Join(", ", loot)}");
-        if (war.WaitingPower > 0) Text(Warn, $"Hire {Economy.Num(war.Waiting.Sum(x => x.Count))} recruits in the stronghold: {Economy.Num(war.WaitingPower)} Power");
         if (view.Plan.Upkeep.Any(x => x.Title == "Buy troops"))
         {
             Text(Warn, "More troops are worth buying: follow the BUY arrows");
             Tip(view.Plan.BuyAdvice);
+        }
+    }
+
+    /// <summary>What all three work on: three buttons side by side, the one in use is filled.</summary>
+    private void Work()
+    {
+        var work = settings.Strategy.Work;
+        var passive = settings.Strategy.Selected() == StrategyId.Commanders;
+        var now = passive && work.Value == StrategySettings.Battles ? StrategySettings.Loot : work.Value;
+        Text(Dim, "They work on");
+        var width = (ImGui.GetContentRegionAvail().X - 2 * 6) / 3;
+        One(StrategySettings.Battles, "BATTLES", "They open the way to battles and castles you cannot reach yet, each on a side of the atlas of their own");
+        ImGui.SameLine(0, 6);
+        One(StrategySettings.Outposts, "OUTPOSTS", "They open the way to the nearest Recruitment Outposts. Buy troops there and hand them out: more Power, more maps");
+        ImGui.SameLine(0, 6);
+        One(StrategySettings.Loot, "LOOT", "The nearest maps, for their loot");
+
+        void One(string value, string label, string tip)
+        {
+            var on = now == value;
+            ImGui.PushStyleColor(ImGuiCol.Button, on ? Gold with { W = 0.85f } : Raised);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, on ? Gold : Edge);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, Gold with { W = 0.7f });
+            ImGui.PushStyleColor(ImGuiCol.Text, on ? Ground : Plain);
+            if (ImGui.Button($"{label}###work{value}", new Vector2(width, 0))) work.Value = value;
+            ImGui.PopStyleColor(4);
+            Tip(passive && value == StrategySettings.Battles ? "The strategy Commanders (passive) is for loot: choose another one first" : tip);
         }
     }
 
@@ -252,7 +326,13 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             if (part is { } p) Bar(color, p);
 
             if (route is { Side.Length: > 0 }) Text(color, $"Scouts the atlas: {route.Side}");
-            if (route is { Goal.Length: > 0 }) Text(Good, $"Opens the way to {route.Goal}");
+            if (route is { Goal.Length: > 0, Outposts: > 0 })
+            {
+                var troops = route.Goal.Split(", ");
+                Text(Good, $"Opens {(route.Outposts == 1 ? "an outpost" : $"{route.Outposts} outposts")}: {string.Join(", ", troops.Take(2))}{(troops.Length > 2 ? $"  +{troops.Length - 2}" : "")}");
+                Tip("Troops to buy there:\n" + string.Join("\n", troops));
+            }
+            else if (route is { Goal.Length: > 0 }) Text(Good, $"Opens the way to {route.Goal}");
             else if (view.Plan.Scouting && route is { Plan.Length: 0 } && trips.Length == 0 && war.Avatar[i] != null) Text(Dim, c.Maps < 1 ? "Too little Power for a map" : "Nothing to scout from here: leave them be");
             if (war.CommanderAlert[i]) Text(Bad, "Asks for you: click the portrait");
             if (c.Has != null) Text(c.Maps < 5 ? Warn : Dim, $"Power for {Planner.Maps(c.Maps)}, {(route?.Plan.Length ?? 0) + trips.Count(x => x.Value.Running)} planned");

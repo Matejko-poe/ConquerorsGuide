@@ -49,8 +49,10 @@ public class StrategySettings
     [Menu("Commanders go outwards", "Offer them maps that lead away from the centre of the atlas and into new ground, not just the nearest ones")]
     public ToggleNode Outward { get; set; } = new(false);
 
-    [Menu("Commanders only scout", "No maps for loot: they get only the maps that lead to battles and castles you cannot reach yet")]
-    public ToggleNode Scout { get; set; } = new(true);
+    public const string Battles = "Open battles", Outposts = "Open outposts", Loot = "Maps for loot";
+
+    [Menu("Commanders work on", "Also in the guide window. Open battles: the way to battles and castles you cannot reach yet. Open outposts: the way to Recruitment Outposts, where you buy more troops. Maps for loot: the nearest maps")]
+    public ListNode Work { get; set; } = new() { Values = [Battles, Outposts, Loot], Value = Battles };
 
     [Menu("Buy troops for this many maps", "For each commander. Routes are as long as their Power allows")]
     public RangeNode<int> LongestQueue { get; set; } = new(20, 1, 40);
@@ -82,7 +84,7 @@ public class MarkSettings
     [Menu("Show Castrian's maps")] public ToggleNode ShowCastrian { get; set; } = new(true);
     [Menu("Show loot to collect")] public ToggleNode ShowLoot { get; set; } = new(true);
     [Menu("Cross out maps to keep", "Red x: open maps a commander should not get, because they are worth playing yourself")] public ToggleNode ShowAvoid { get; set; } = new(true);
-    [Menu("Show where to buy troops", "Outposts worth buying from")] public ToggleNode ShowUpkeep { get; set; } = new(true);
+    [Menu("Show where to get troops", "Outposts worth buying from, and the stronghold when recruits wait there")] public ToggleNode ShowUpkeep { get; set; } = new(true);
     [Menu("Arrow to targets off screen")] public ToggleNode Arrows { get; set; } = new(true);
     [Menu("Ring size")] [MenuUnit("px")] public RangeNode<int> Size { get; set; } = new(26, 10, 80);
     [Menu("Line thickness")] [MenuUnit("px")] public RangeNode<int> Thickness { get; set; } = new(4, 1, 10);
@@ -110,6 +112,7 @@ public class WindowSettings
     [Menu("Write diagnostics", "For bug reports: what the plugin reads from the atlas goes to files in its config folder")] public ToggleNode Probe { get; set; } = new(false);
     [Menu("Small window", "Only the next step and the commanders")] public ToggleNode Small { get; set; } = new(false);
     [Menu("Unfold: next steps")] public ToggleNode StepsOpen { get; set; } = new(true);
+    [Menu("Unfold: travel to your castles")] public ToggleNode TravelOpen { get; set; } = new(true);
     [Menu("Unfold: commanders")] public ToggleNode CommandersOpen { get; set; } = new(true);
     [Menu("Unfold: troops I keep")] public ToggleNode KeepOpen { get; set; } = new(false);
     [Menu("Unfold: my runs")] public ToggleNode RunsOpen { get; set; } = new(true);

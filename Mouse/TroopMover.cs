@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using ExileCore2;
 using ExileCore2.PoEMemory;
@@ -17,46 +16,21 @@ namespace ConquerorsGuide;
 /// is checked in the data of the game before the next one. Only empty places are filled, and the wheel is never used. A moved mouse makes it wait, Escape or a closed
 /// window end it.
 /// </summary>
-public sealed partial class TroopMover(GameController game)
+public sealed class TroopMover(GameController game) : Hand(game)
 {
-    private const int PauseMs = 60, StepTimeoutMs = 5000, MaxGapMs = 500, MaxAttempts = 3, MaxArrowClicks = 100;
-    private const float MouseTolerance = 80;
+    private const int MaxAttempts = 3, MaxArrowClicks = 100;
 
-    private SyncTask<bool>? _task;
-    private string? _why;
-    private bool _halted, _handled, _needWindow, _dragging;
-    private Vector2? _cursor;
-    private long _last, _noteUntil;
+    private bool _needWindow;
 
     private sealed record Stack(Element Frame, int Count);
 
-    public bool Busy => _task != null;
-    public bool Good { get; private set; }
-    public string Note { get; private set; } = "";
-    public bool HasNote => Busy || Environment.TickCount64 < _noteUntil;
+    protected override string Job => "Handing out troops";
+    protected override string? Lost => _needWindow && Window == null ? "the army window was closed" : null;
 
     public void Start(TroopMove[] moves)
     {
-        if (Busy || moves.Length == 0) return;
-        (_why, _halted, _needWindow, _cursor, _last) = (null, false, false, null, Environment.TickCount64);
-        // The click on the overlay may have taken the focus from the game.
-        if (!game.Window.IsForeground()) SetForegroundWindow(game.Window.Process.MainWindowHandle);
-        Note = "Handing out troops...";
-        _task = Run(moves);
-    }
-
-    public void Tick()
-    {
-        if (_task != null) TaskUtils.RunOrRestart(ref _task!, () => null!);
-    }
-
-    /// <summary>For an unloaded plugin or a lost game: nothing may stay pressed.</summary>
-    public void Release()
-    {
-        if (_task == null) return;
-        Input.KeyUp(Keys.ShiftKey);
-        if (_dragging) Input.LeftUp();
-        (_dragging, _task) = (false, null);
+        if (moves.Length == 0) return;
+        Begin(() => Run(moves), () => _needWindow = false);
     }
 
     private async SyncTask<bool> Run(TroopMove[] moves)
@@ -82,29 +56,26 @@ public sealed partial class TroopMover(GameController game)
         }
         catch (Exception e) { Stop($"{e.GetType().Name}: {e.Message}"); }
         var names = string.Join(", ", full.Select(x => Planner.CommanderNames[x]));
-        Good = _why == null;
-        Note = (Good ? $"Done: {done} of {moves.Length} moved." : $"Stopped after {done} of {moves.Length}: {_why}.")
+        var good = Why == null;
+        return End((good ? $"Done: {done} of {moves.Length} moved." : $"Stopped after {done} of {moves.Length}: {Why}.")
             + (names == "" ? "" : $" No free place left in the army of {names}.")
-            + (Held() is { } held ? $" {held.Count} troops are still on the cursor: put them back into Reserve Troops." : "");
-        _noteUntil = Environment.TickCount64 + 15000;
-        DebugWindow.LogMsg("ConquerorsGuide: " + Note);
-        return Good;
+            + (Held() is { } held ? $" {held.Count} troops are still on the cursor: put them back into Reserve Troops." : ""), 15000);
     }
 
-    private ConquerorsArmyWindow? Window => game.IngameState.IngameUi.ConquerorsArmyWindow is { IsVisible: true } w ? w : null;
+    private ConquerorsArmyWindow? Window => Game.IngameState.IngameUi.ConquerorsArmyWindow is { IsVisible: true } w ? w : null;
 
     private async SyncTask<bool> Open()
     {
-        if (!await WaitFor(() => game.Window.IsForeground())) return Stop("the game is not in front");
+        if (!await WaitFor(() => Game.Window.IsForeground())) return Stop("the game is not in front");
         if (!await HandsOff()) return false;
         if (Window == null)
         {
-            if (game.IngameState.IngameUi.WorldMap?.Conquerors?.Army?.ManageButton is not { IsVisible: true } button) return Stop("open the army window first");
+            if (Game.IngameState.IngameUi.WorldMap?.Conquerors?.Army?.ManageButton is not { IsVisible: true } button) return Stop("open the army window first");
             for (var attempt = 1; Window == null; attempt++)
             {
                 if (await Click(button.GetClientRect().Center) && await WaitFor(() => Window != null)) break;
-                if (_halted || attempt == MaxAttempts) return Stop("the army window did not open");
-                (_why, _last) = (null, Environment.TickCount64);
+                if (Halted || attempt == MaxAttempts) return Stop("the army window did not open");
+                Retry();
                 if (!await HandsOff()) return false;
             }
             if (!await Pause(300)) return false;
@@ -112,24 +83,6 @@ public sealed partial class TroopMover(GameController game)
         _needWindow = true;
         if (Held() != null) return Stop("something is already on the cursor");
         return Split(null) == null || Stop("a split window is already open");
-    }
-
-    /// <summary>The hand is still on the mouse after the click on the button, or took it in between: goes on once it rests.</summary>
-    private async SyncTask<bool> HandsOff()
-    {
-        _cursor = null;
-        var note = Note;
-        Note = "Handing out troops: let go of the mouse, please. Esc stops.";
-        var (rest, since, until) = (Input.MousePosition, Environment.TickCount64, Environment.TickCount64 + 20000);
-        while (Environment.TickCount64 - since < 600)
-        {
-            if (Environment.TickCount64 > until) return Halt("the mouse kept moving");
-            await TaskUtils.NextFrame();
-            if (Stopped()) return false;
-            if (Vector2.Distance(Input.MousePosition, rest) > 3) (rest, since) = (Input.MousePosition, Environment.TickCount64);
-        }
-        Note = note;
-        return true;
     }
 
     /// <summary>One kind of troops, from as many stacks as it takes.</summary>
@@ -144,12 +97,12 @@ public sealed partial class TroopMover(GameController game)
             var left = move.Count - (InArmy(move.Commander, move.Id) - before);
             if (left <= Tolerance(move.Count) && Held() == null) return true;
             if (Held() == null && Target(move.Commander, move.Id) == null) { full.Add(move.Commander); return true; }
-            _handled = false;
+            Handled = false;
             if (await Put(move, left)) { attempt = 1; continue; }
             // A moved mouse is a break, not a failure.
-            if (!_handled) attempt++;
-            if (_halted || attempt > MaxAttempts) return false;
-            (_why, _last) = (null, Environment.TickCount64);
+            if (!Handled) attempt++;
+            if (Halted || attempt > MaxAttempts) return false;
+            Retry();
             if (!await HandsOff()) return false;
         }
     }
@@ -198,7 +151,7 @@ public sealed partial class TroopMover(GameController game)
             if (!await There(move.Commander)) return false;
             var before = Stacks();
             if (before.Count <= 1 && Held() == null) return true;
-            _handled = false;
+            Handled = false;
             if (await Step())
             {
                 // A full stack takes no more: the rest went back to a place of its own.
@@ -206,9 +159,9 @@ public sealed partial class TroopMover(GameController game)
                 attempt = 1;
                 continue;
             }
-            if (!_handled) attempt++;
-            if (_halted || attempt > MaxAttempts) return false;
-            (_why, _last) = (null, Environment.TickCount64);
+            if (!Handled) attempt++;
+            if (Halted || attempt > MaxAttempts) return false;
+            Retry();
             if (!await HandsOff()) return false;
         }
 
@@ -265,7 +218,7 @@ public sealed partial class TroopMover(GameController game)
             var (from, to) = (At(window.SliderValue), At(count));
             if (!await MoveTo(from) || Stopped()) return false;
             Input.LeftDown();
-            _dragging = true;
+            Dragging = true;
             try
             {
                 for (var step = 1; step <= 4; step++)
@@ -278,7 +231,7 @@ public sealed partial class TroopMover(GameController game)
             finally
             {
                 Input.LeftUp();
-                _dragging = false;
+                Dragging = false;
             }
             if (!await Pause()) return false;
         }
@@ -341,7 +294,7 @@ public sealed partial class TroopMover(GameController game)
     /// <summary>The troops on the cursor are a frame of their own at the top of the UI.</summary>
     private (string Id, string Name, int Count)? Held()
     {
-        foreach (var top in game.IngameState.IngameUi.Children)
+        foreach (var top in Game.IngameState.IngameUi.Children)
             if (top.IsVisible && top.GetChildAtIndex(0) is { ChildCount: > 0, IsVisibleLocal: true } frame && frame.AsObject<ConquerorsTroopFrame>().Portrait is { IsVisibleLocal: true }
                 && Troops(frame) is { } held)
                 return held;
@@ -351,7 +304,7 @@ public sealed partial class TroopMover(GameController game)
     /// <summary>The open split window, of one kind of troops or of any.</summary>
     private ConquerorsConfirmationWindow? Split(string? id)
     {
-        foreach (var top in game.IngameState.IngameUi.Children)
+        foreach (var top in Game.IngameState.IngameUi.Children)
         {
             if (!top.IsVisible) continue;
             try
@@ -364,72 +317,4 @@ public sealed partial class TroopMover(GameController game)
         }
         return null;
     }
-
-    // ---- mouse
-
-    private async SyncTask<bool> MoveTo(Vector2 point, int pause = PauseMs)
-    {
-        if (Stopped()) return false;
-        if (point == _cursor) return true;
-        Input.SetCursorPos(game.Window.GetWindowRectangleTimeCache.TopLeft + point);
-        _cursor = point;
-        return await Pause(pause);
-    }
-
-    private async SyncTask<bool> Click(Vector2 point)
-    {
-        if (!await MoveTo(point) || Stopped()) return false;
-        Input.Click(MouseButtons.Left);
-        return await Pause();
-    }
-
-    private async SyncTask<bool> Pause(int milliseconds = PauseMs)
-    {
-        var until = Environment.TickCount64 + milliseconds;
-        do
-        {
-            await TaskUtils.NextFrame();
-            if (Stopped()) return false;
-        } while (Environment.TickCount64 < until);
-        return true;
-    }
-
-    private async SyncTask<bool> WaitFor(Func<bool> condition)
-    {
-        for (var until = Environment.TickCount64 + StepTimeoutMs; !Stopped() && Environment.TickCount64 < until; await TaskUtils.NextFrame())
-            if (condition()) return true;
-        return false;
-    }
-
-    private bool Stopped()
-    {
-        if (_why != null) return true;
-        var now = Environment.TickCount64;
-        var gap = now - _last;
-        _last = now;
-        if (Input.GetKeyState(Keys.Escape)) Halt("Escape");
-        else if (_cursor != null && !game.Window.IsForeground()) Halt("the game lost the focus");
-        else if (_needWindow && Window == null) Halt("the army window was closed");
-        else if (_cursor is { } at && Vector2.Distance(Input.MousePosition, at) is > MouseTolerance and var far) { _handled = true; Stop($"the mouse was moved by {far:0} pixels"); }
-        else if (gap > MaxGapMs) Stop("the game paused");
-        return _why != null;
-    }
-
-    /// <summary>A failed step: it is tried again.</summary>
-    private bool Stop(string why)
-    {
-        _why ??= why;
-        return false;
-    }
-
-    /// <summary>The player or the game ended it: never tried again.</summary>
-    private bool Halt(string why)
-    {
-        _halted = true;
-        return Stop(why);
-    }
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetForegroundWindow(IntPtr window);
 }

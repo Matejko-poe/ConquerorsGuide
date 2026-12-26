@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Threading.Tasks;
 using ExileCore2;
 using ExileCore2.PoEMemory.MemoryObjects;
 using Newtonsoft.Json;
+using RectangleF = ExileCore2.Shared.RectangleF;
 
 namespace ConquerorsGuide;
 
@@ -28,7 +30,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         public HashSet<string>? Mine;
         /// <summary>The next maps planned for each commander.</summary>
         public string[][] Ahead = [];
-        public bool AheadOutward, AheadScouting;
+        public bool AheadOutward, AheadScouting, AheadRecruit;
         public int Rules;
         public Compass? Compass;
         /// <summary>Where the commanders were seen last.</summary>
@@ -45,8 +47,14 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         public int FightsSince;
         /// <summary>Where the player dragged the button on the atlas.</summary>
         public float[]? ButtonAt;
+        /// <summary>Castles of the faction and when a scan looked at them.</summary>
+        public List<Held> Castles = [];
+        public string CastlesOf = "";
+        /// <summary>Battles the player has won.</summary>
+        public Dictionary<string, DateTime> Done = [];
     }
 
+    private sealed record Held(string Name, int X, int Y, DateTime? Seen);
     private sealed record Place(int X, int Y, string AreaId, string Name, bool Visited, bool Unlocked, bool Completed, bool Unsure, float[]? World, string[]? Content = null);
 
     private readonly SettingsMenu _menu = new();
@@ -62,6 +70,9 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     private GuideView? _view;
     private long _nextPlan, _nextPrices, _nextReport;
     private TroopMover? _mover;
+    private CastleTravel? _travel;
+    /// <summary>Whichever of them moves the mouse now, or has something to say about it.</summary>
+    private Hand[] Hands => _mover == null || _travel == null ? [] : [_mover, _travel];
     private double _loot, _lastOwn;
     private readonly double?[] _lastLed = new double?[3];
     private string _fault = "";
@@ -91,7 +102,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         foreach (var (key, trip) in _memory.Orders)
             if (At(key) is { } at) _reader.War.Trips[at] = trip;
         for (var i = 0; i < Math.Min(3, _memory.Ahead.Length); i++) _reader.War.Ahead[i].AddRange(_memory.Ahead[i].Select(At).OfType<Pt>());
-        (_reader.War.AheadOutward, _reader.War.AheadScout) = (_memory.AheadOutward, _memory.AheadScouting && _memory.Rules == Rules);
+        (_reader.War.AheadOutward, _reader.War.AheadScout, _reader.War.AheadRecruit) = (_memory.AheadOutward, _memory.AheadScouting && _memory.Rules == Rules, _memory.AheadRecruit);
         _reader.War.Compass = _memory.Compass is { Headings.Length: 3 } compass ? compass : null;
         for (var i = 0; i < Math.Min(3, _memory.Avatars.Length); i++) _reader.War.Avatar[i] = At(_memory.Avatars[i]);
         _reader.War.Note = QueueLog;
@@ -99,7 +110,9 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         _ledger = new RunLedger(_memory.Runs);
         _marks = new AtlasMarks(Settings.Marks);
         _mover = new TroopMover(GameController);
-        _window = new GuideWindow(Settings, _mover);
+        _travel = new CastleTravel(GameController, _reader);
+        foreach (var hand in Hands) hand.Told = QueueLog;
+        _window = new GuideWindow(Settings, _mover, _travel);
         _button = new AtlasButton(Settings.Window) { Place = _memory.ButtonAt is [var x, var y] ? new(x, y) : null };
         return true;
     }
@@ -121,8 +134,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
 
     private static Pt? At(string key) => key.Split(',') is [var x, var y] && int.TryParse(x, out var px) && int.TryParse(y, out var py) ? new Pt(px, py) : null;
 
-    public override void OnUnload() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
-    public override void OnClose() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
+    public override void OnUnload() { GameFocus.Release(); foreach (var x in Hands) x.Release(); Save(); SaveAtlas(); }
+    public override void OnClose() { GameFocus.Release(); foreach (var x in Hands) x.Release(); Save(); SaveAtlas(); }
 
     /// <summary>Counts up when routes are made in a new way: those planned before are dropped.</summary>
     private const int Rules = 2;
@@ -150,6 +163,12 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             (_memory.PlacesOf, _memory.Places) = (war.League, []);
             return;
         }
+        if (war.HeldOf == "")
+        {
+            (war.Held, war.HeldOf) = ([.. _memory.Castles.Select(x => new HeldCastle(x.Name, new(x.X, x.Y)))], _memory.CastlesOf);
+            foreach (var x in _memory.Castles) if (x.Seen is { } seen) war.SeenAt[new(x.X, x.Y)] = seen;
+        }
+        foreach (var (key, when) in _memory.Done) if (At(key) is { } won) war.DoneAt.TryAdd(won, when);
         war.FightsSince += _memory.FightsSince;
         foreach (var p in _memory.Places)
         {
@@ -170,6 +189,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             _memory.Places = [.. _reader.War.Nodes.Values.Where(Landmark)
                 .Select(x => new Place(x.At.X, x.At.Y, x.AreaId, x.Name, x.Visited, x.Unlocked, x.Completed, x.Unsure, _reader.Positions.TryGetValue(x.At, out var w) ? [w.X, w.Y, w.Z] : null, x.Content))];
             _memory.FightsSince = _reader.War.FightsSince;
+            _memory.Done = _reader.War.DoneAt.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
+            (_memory.Castles, _memory.CastlesOf) = ([.. _reader.War.Held.Select(x => new Held(x.Name, x.At.X, x.At.Y, _reader.War.SeenAt.TryGetValue(x.At, out var seen) ? seen : null))], _reader.War.HeldOf);
         }
         _memory.EnemyPower = _reader.War.EnemyPower.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         _memory.Refused = [.. _reader.War.Refused.Select(x => $"{x.X},{x.Y}")];
@@ -177,7 +198,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         _memory.Ahead = [.. _reader.War.Ahead.Select(x => x.Select(p => $"{p.X},{p.Y}").ToArray())];
         _memory.Compass = _reader.War.Compass;
         _memory.Rules = Rules;
-        (_memory.AheadOutward, _memory.AheadScouting) = (_reader.War.AheadOutward, _reader.War.AheadScout);
+        (_memory.AheadOutward, _memory.AheadScouting, _memory.AheadRecruit) = (_reader.War.AheadOutward, _reader.War.AheadScout, _reader.War.AheadRecruit);
         _memory.Avatars = [.. _reader.War.Avatar.Select(x => x is { } p ? $"{p.X},{p.Y}" : "")];
         _memory.Orders = _reader.War.Trips.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         try
@@ -190,10 +211,10 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
 
     public override void Tick()
     {
-        if (_reader == null || !GameController.InGame) { _mover?.Release(); return; }
+        if (_reader == null || !GameController.InGame) { foreach (var x in Hands) x.Release(); return; }
         try
         {
-            _mover!.Tick();
+            foreach (var x in Hands) x.Tick();
             var now = Environment.TickCount64;
             LoadPrices(now);
             var fresh = _reader.Tick(now);
@@ -267,7 +288,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         }
         var hold = StrongholdView.From(war, _memory.Built);
         if (!hold.Built.SetEquals(_memory.Built)) { _memory.Built = [.. hold.Built]; Save(); }
-        var planner = new Planner(economy, tuning, new(options.BurningFirst.Value, options.LowerEnemyPower.Value, options.Commanders.Value, options.Outward.Value, options.Scout.Value));
+        var planner = new Planner(economy, tuning, new(options.BurningFirst.Value, options.LowerEnemyPower.Value, options.Commanders.Value, options.Outward.Value, options.Work.Value != StrategySettings.Loot, options.Work.Value == StrategySettings.Outposts));
         var plan = planner.Build(war, Economy.Pick(strategies, options.Selected()), _memory.CastlePhase, hold);
         // Without the atlas the story looks unfinished and every step would be wrong.
         if (!_reader.AtlasRead)
@@ -286,7 +307,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
                 // Which locked maps the game lets a commander go to, and what they are next to.
                 Opened = war.CanSend.Where(x => war.Nodes.TryGetValue(x, out var n) && !n.Unlocked).Select(x => $"{x} next to {string.Join(" ", war.Links.GetValueOrDefault(x, []).Select(Beside))}"),
                 Closed = war.Trips.Where(x => x.Value.Owner == war.Selected).SelectMany(x => war.Links.GetValueOrDefault(x.Key, [])).Distinct()
-                    .Where(x => !war.CanSend.Contains(x) && !war.Trips.ContainsKey(x) && war.Nodes.TryGetValue(x, out var n) && n is { Unlocked: false, Kind: NodeKind.Map }).Select(x => $"{x} content {war.Nodes[x].Content.Length}"), Required = war.RequiredPower.Select(x => $"{x.Key} {x.Value}"), Enemy = war.EnemyPower.Select(x => $"{x.Key} {x.Value}"), Siege = war.NeedSiege, war.Refused, CanSend = war.CanSend.Count, war.CommanderTime, war.CommanderStatus, war.Arrival, war.Selected, war.Mine, _memory.CommanderLosses, Gold = war.Gold, Trips = war.Trips.OrderBy(x => x.Value.Owner).Select(x => $"{Planner.CommanderNames[x.Value.Owner]} {x.Key} {x.Value.Time.Seconds / 60} min running {x.Value.Running} asks {x.Value.Power} seq {x.Value.Seq}"), Loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.At), war.CastlesHeld, war.OwnPower, Prices = _prices.Count, Notice = notice, hold.HoursWaiting, hold.Built, Fault = _fault, Lines = _marks?.Drawn.ToArray(), Plan = plan,
+                    .Where(x => !war.CanSend.Contains(x) && !war.Trips.ContainsKey(x) && war.Nodes.TryGetValue(x, out var n) && n is { Unlocked: false, Kind: NodeKind.Map }).Select(x => $"{x} content {war.Nodes[x].Content.Length}"), Required = war.RequiredPower.Select(x => $"{x.Key} {x.Value}"), Enemy = war.EnemyPower.Select(x => $"{x.Key} {x.Value}"), Siege = war.NeedSiege, war.Refused, CanSend = war.CanSend.Count, war.CommanderTime, war.CommanderStatus, war.Arrival, war.Selected, war.Mine, _memory.CommanderLosses, Gold = war.Gold, Trips = war.Trips.OrderBy(x => x.Value.Owner).Select(x => $"{Planner.CommanderNames[x.Value.Owner]} {x.Key} {x.Value.Time.Seconds / 60} min running {x.Value.Running} asks {x.Value.Power} seq {x.Value.Seq}"), Held = war.Castles.Select(x => $"{x.Name} {x.At.X},{x.At.Y} burning {war.BattlesAt(x).Count(b => b.Burning)} battles {war.BattlesAt(x).Length}"), war.Here, war.NowInSight, Done = war.DoneAt.Select(x => $"{x.Key} {x.Value:MM-dd HH:mm}"), Loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.At), war.CastlesHeld, war.OwnPower, Prices = _prices.Count, Notice = notice, hold.HoursWaiting, hold.Built, Fault = _fault, Lines = _marks?.Drawn.ToArray(), Plan = plan,
                 Income = strategies.Select(x => $"{x.Name}: {x.PerHour:0.0} {x.Blocker}"),
             }, Formatting.Indented));
         }
@@ -351,12 +372,16 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         var war = view.War;
         var ui = GameController.IngameState.IngameUi;
 
-        if (war.AtlasOpen && war.Shown && Settings.Marks.Show.Value && ui.WorldMap?.AtlasPanel?.Camera?.Snapshot is { } camera)
-            _marks!.Draw(Graphics, _reader, view.Plan, camera.WorldToScreen, GameController.Window.GetWindowRectangleTimeCache with { X = 0, Y = 0 });
+        if (war.AtlasOpen && war.Shown && ui.WorldMap?.AtlasPanel?.Camera?.Snapshot is { } camera)
+        {
+            var screen = GameController.Window.GetWindowRectangleTimeCache with { X = 0, Y = 0 };
+            LookAround(war, view.Plan, camera.WorldToScreen, screen);
+            if (Settings.Marks.Show.Value) _marks!.Draw(Graphics, _reader, view.Plan, camera.WorldToScreen, screen, Settings.Window.Show.Value);
+        }
 
-        if (_mover!.HasNote) _window!.Working();
+        if ((Hands.FirstOrDefault(x => x.Busy) ?? Hands.FirstOrDefault(x => x.HasNote)) is { } hand) _window!.Working(hand);
         // The window would catch the clicks meant for the game.
-        if (_mover.Busy) return;
+        if (Hands.Any(x => x.Busy)) return;
 
         if (war.AtlasOpen && Settings.Window.Button.Value && _button!.Draw())
         {
@@ -374,6 +399,24 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         }
         if (!Settings.Window.Show.Value || !war.AtlasOpen && (!war.InHub || Settings.Window.AtlasOnly.Value)) return;
         _window!.Draw(view, false);
+    }
+
+    private long _nextLook;
+
+    /// <summary>What the player has in sight: the battles at the castle in the middle of the screen come first, and a place on the screen needs no journey.</summary>
+    private void LookAround(WarState war, Plan plan, Func<Vector3, Vector2> project, RectangleF screen)
+    {
+        // While the plugin moves the atlas from castle to castle, nobody is looking.
+        if (Environment.TickCount64 < _nextLook || Hands.Any(x => x.Busy)) return;
+        _nextLook = Environment.TickCount64 + 250;
+        Vector2? Spot(Pt at) => _reader!.Positions.TryGetValue(at, out var world) && project(world) is var p && p != Vector2.Zero && screen.Contains(p.X, p.Y) ? p : null;
+        war.NowInSight = plan.Steps.FirstOrDefault(x => !x.Done && x.Targets.Length > 0) is { } now && (Spot(now.Targets[0]) != null || now.Travel is { } stop && Spot(stop.At) != null);
+        var middle = new Vector2(screen.Width / 2, screen.Height / 2);
+        var here = war.Castles.Select(x => (x.At, Spot: Spot(x.At))).Where(x => x.Spot != null).OrderBy(x => Vector2.Distance(x.Spot!.Value, middle)).FirstOrDefault();
+        // On the way over the atlas castles pass by at the edges: only one close to the middle counts.
+        if (here.Spot is not { } spot || Math.Abs(spot.X - middle.X) > screen.Width * 0.3f || Math.Abs(spot.Y - middle.Y) > screen.Height * 0.3f || war.Here == here.At) return;
+        war.Here = here.At;
+        war.News = true;
     }
 
     public override void DrawSettings() => _menu.Draw(Settings);

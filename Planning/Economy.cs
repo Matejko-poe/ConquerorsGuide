@@ -121,6 +121,18 @@ public sealed class Economy(Func<string, double> divines, Tuning tuning)
         return known.Length > 0 ? known.Max() : tuning.TypicalEnemyPower;
     }
 
+    /// <summary>What a battle has that was not looked at yet: as much as the others of its kind. Burning ones have half again as much, 2,700 against 1,800.</summary>
+    public double ExpectedEnemy(WarState war, AtlasNode battle)
+    {
+        const double burning = 1.5;
+        if (war.EnemyPower.TryGetValue(battle.At, out var seen)) return seen;
+        if (battle.Kind != NodeKind.Battle) return ExpectedEnemy(war);
+        var known = war.EnemyPower.Select(x => (Node: war.Nodes.GetValueOrDefault(x.Key), Power: (double)x.Value)).Where(x => x.Node?.Kind == NodeKind.Battle).ToLookup(x => x.Node!.Burning, x => x.Power);
+        return known[battle.Burning].Any() ? Tuning.Median(known[battle.Burning])
+            : known[!battle.Burning].Any() ? Tuning.Median(known[!battle.Burning]) * (battle.Burning ? burning : 1 / burning)
+            : ExpectedEnemy(war);
+    }
+
     /// <summary>The game lets an army in from two thirds of the enemy Power: 1,204 against 1,807, 1,795 against 2,693.</summary>
     public static double Entry(double enemy) => Math.Ceiling(enemy * 2 / 3);
 

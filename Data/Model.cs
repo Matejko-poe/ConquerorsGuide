@@ -64,8 +64,11 @@ public sealed class AtlasNode
     public bool Unsure;
 
     public bool Ready => Unlocked && !Completed && !Hidden;
-    /// <summary>Marked with burning swords: a stronger enemy, and the most reliable Beckon Warlord.</summary>
-    public bool Burning => Kind == NodeKind.Battle && Content.Contains("PowerfulMapBoss");
+    /// <summary>
+    /// Drawn with burning swords: half again the enemy Power of the others, and the most reliable Beckon Warlord. The game does not say so, it is
+    /// the same four kinds of battle everywhere. A Powerful Map Boss has nothing to do with it.
+    /// </summary>
+    public bool Burning => AreaId is "Conquerors_Ziggurat_Endgame" or "Conquerors_Karui_Defence_Endgame" or "Conquerors_WaterTemple_Endgame" or "Conquerors_Village_Defence_Endgame";
     public bool WarSupplies => Content.Contains("IncreasedSupplies");
     public bool HuntingGround => Content.Any(x => x.StartsWith("ConquerorsSpecialVampire", StringComparison.Ordinal));
     public bool Tower => Content.Contains("FortressTower");
@@ -110,7 +113,7 @@ public sealed class WarState
     public bool SelectedSure;
     /// <summary>The maps each commander is to do next, in order. Lasts while the queue is being rearranged.</summary>
     public readonly List<Pt>[] Ahead = [[], [], []];
-    public bool AheadOutward, AheadScout;
+    public bool AheadOutward, AheadScout, AheadRecruit;
     /// <summary>The side of the world each commander scouts.</summary>
     public Compass? Compass;
     /// <summary>Where each commander stood when their scouting was planned.</summary>
@@ -154,6 +157,38 @@ public sealed class WarState
     public bool News;
     /// <summary>The atlas should be read again without delay: a queue is being confirmed, or a new map opens others.</summary>
     public bool Hurry => Pending || _grew >= 0;
+    /// <summary>All castles of the faction as the Faction Influence Panel showed them last, and which faction that was. They change hands every day.</summary>
+    public HeldCastle[] Held = [];
+    public string HeldOf = "";
+    public HeldCastle[] Castles => HeldOf == Faction ? Held : [];
+    /// <summary>When a scan looked at each of them.</summary>
+    public readonly Dictionary<Pt, DateTime> SeenAt = [];
+    /// <summary>Battles the player has won, until the game opens them again.</summary>
+    public readonly Dictionary<Pt, DateTime> DoneAt = [];
+    /// <summary>Kinds of battle the player has entered: others are finished on the atlas as well, when a castle changes hands.</summary>
+    public readonly HashSet<string> Fought = [];
+    /// <summary>The castle of the faction in the middle of the screen, or the last one that was: its battles need no journey.</summary>
+    public Pt? Here;
+    /// <summary>The place of the step to do now, or the castle next to it, is on the screen: no need to travel.</summary>
+    public bool NowInSight;
+
+    /// <summary>How far from a castle a battle counts as one of its own: half a screen.</summary>
+    private const double Around = 20;
+    /// <summary>The castle to travel to for a place, null when none is close to it.</summary>
+    public HeldCastle? CastleAt(Pt at) => Castles.Where(x => x.At.Distance(at) <= Around).MinBy(x => x.At.Distance(at));
+    /// <summary>Open battles around a castle, each battle at one castle only.</summary>
+    public AtlasNode[] BattlesAt(HeldCastle castle) => [.. Of(NodeKind.Battle).Where(x => x.Ready && x.At.Distance(castle.At) <= Around && CastleAt(x.At) == castle)];
+
+    /// <summary>How many battles around a castle the player has won.</summary>
+    public int DoneBy(HeldCastle castle) => DoneAt.Keys.Count(x => CastleAt(x) == castle);
+
+    /// <summary>A battle as the atlas shows it now, after it could be fought before.</summary>
+    public void Track(AtlasNode battle, bool before)
+    {
+        if (battle.Ready) DoneAt.Remove(battle.At);
+        else if (before && battle.Completed && Fought.Contains(battle.AreaId)) DoneAt[battle.At] = DateTime.Now;
+    }
+
     /// <summary>Told when a queue changes, for the log.</summary>
     public Action<string>? Note;
 
@@ -300,6 +335,7 @@ public sealed class WarState
     {
         var kind = new AtlasNode { AreaId = areaId }.Kind;
         if (kind == NodeKind.Battle) FightsSince++;
+        if (kind == NodeKind.Battle) Fought.Add(AreaId);
         if (kind is NodeKind.Battle or NodeKind.StoryCastle)
             foreach (var c in Of(NodeKind.StoryCastle))
                 if (kind == NodeKind.Battle || c.AreaId == areaId) c.Unsure = true;
@@ -318,9 +354,14 @@ public sealed class WarState
 
 /// <param name="Way">Maps that open the way to a battle, which a commander can run as well.</param>
 /// <param name="Look">Nothing to run there: the place has to be on the screen for a moment.</param>
-public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false, bool Look = false, bool Way = false);
+/// <param name="Travel">The castle to travel to first, null when the place is near the own ones.</param>
+public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false, bool Look = false, bool Way = false, HeldCastle? Travel = null);
 
-public sealed record Upkeep(string Title, string Detail, bool Urgent, Pt[] Targets);
+public sealed record Upkeep(string Title, string Detail, bool Urgent, Pt[] Targets)
+{
+    /// <summary>Recruits wait in the stronghold: shown on the atlas only.</summary>
+    public bool Hire { get; init; }
+}
 
 /// <param name="Army">What to add from the reserve; empty when the commander has enough.</param>
 /// <param name="Has">Power the commander already leads, null when unknown.</param>
@@ -340,10 +381,18 @@ public sealed record CommanderPlan(string Name, Squad[] Army, double Power, doub
 /// <summary>Who leads how much: the player first, then the commanders.</summary>
 public sealed record Share(string Who, double Has, bool Ok, string Advice);
 
-public sealed record Plan(StrategyInfo Strategy, Step[] Steps, Upkeep[] Upkeep, Share[] Split, CommanderPlan[] Commanders, Pt[] SendTo, CommanderRoute[] Routes, TroopPlan? Troops, Pt[] NotForCommanders, string ArmyAdvice, string BuyAdvice, CastleNote[]? Castles = null, Stage? Stage = null, bool Scouting = false)
+/// <param name="Path">The maps to run, in order, and the battle at the end.</param>
+public sealed record Soon(AtlasNode Battle, Pt[] Path)
+{
+    public int Maps => Path.Length - 1;
+}
+
+public sealed record Plan(StrategyInfo Strategy, Step[] Steps, Upkeep[] Upkeep, Share[] Split, CommanderPlan[] Commanders, Pt[] SendTo, CommanderRoute[] Routes, TroopPlan? Troops, Pt[] NotForCommanders, string ArmyAdvice, string BuyAdvice, Stage? Stage = null, bool Scouting = false)
 {
     /// <summary>Castles to move the atlas to: those to siege now, and those that have to be seen again.</summary>
     public CastleLine[] Lines { get; init; } = [];
+    /// <summary>Burning battles that are still locked, with the few maps that open them.</summary>
+    public Soon[] Soon { get; init; } = [];
 }
 
 /// <param name="Look">Only has to come on the screen for a moment: it may be open by now.</param>
@@ -352,10 +401,7 @@ public sealed record CastleLine(Pt At, string Name, bool Look);
 /// <summary>Where the player stands in the cycle of battles and castles.</summary>
 public sealed record Stage(string Title, string Detail);
 
-/// <summary>A castle of the faction war the player can get to.</summary>
-/// <param name="Need">What it asks for, in words.</param>
-/// <param name="Reach">The player owns that much Power.</param>
-public sealed record CastleNote(Pt At, string Name, string Need, bool Reach);
+
 
 public enum StrategyId { Auto, Story, Campaign, SignetLoop, SeviraLoop, SmallArmy, BigArmy, Commanders }
 

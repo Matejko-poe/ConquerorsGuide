@@ -12,16 +12,18 @@ namespace ConquerorsGuide;
 /// <summary>Numbered rings, paths and arrows over the atlas.</summary>
 public sealed class AtlasMarks(MarkSettings settings)
 {
-    private const int Segments = 32;
+    private const int Segments = 32, PulseMs = 1200;
     // The game writes the name of a map right below it.
     private const float BelowName = 50;
+    /// <summary>Two screens in the units of the world, about 504 for one step of the atlas.</summary>
+    private const float HireReach = 2 * 42 * 504;
     private static readonly Color Back = Color.FromArgb(215, 8, 8, 10);
 
     private Vector3? _near;
     /// <summary>What the lines to the castles came to, for the probe.</summary>
     public readonly List<string> Drawn = [];
 
-    public void Draw(Graphics g, GameReader reader, Plan plan, Func<Vector3, Vector2> project, RectangleF screen)
+    public void Draw(Graphics g, GameReader reader, Plan plan, Func<Vector3, Vector2> project, RectangleF screen, bool button)
     {
         var done = new HashSet<Pt>();
         var tips = new List<Vector2>();
@@ -30,12 +32,14 @@ public sealed class AtlasMarks(MarkSettings settings)
         var first = true;
         var lined = new HashSet<Pt>();
         Drawn.Clear();
+        // The window has a button that goes there: no need to drag the atlas along a line. With the castle in sight there is no button.
+        bool ByButton(Step step) => button && step.Travel != null && !reader.War.NowInSight;
         if (settings.ShowLines.Value)
         {
             foreach (var x in plan.Lines) Line(x.At, x.Look ? $"Look at {x.Name}: open?" : $"{lined.Count + 1}  {x.Name}", x.Look ? settings.Side.Value : lined.Count == 0 ? settings.Now.Value : settings.Later.Value, x.Look);
             // The step to do now, when it is not on the screen.
-            if (settings.ShowGoals.Value && plan.Steps.FirstOrDefault(x => !x.Done && x.Targets.Length > 0) is { } now && !lined.Contains(now.Targets[0]) && !(Screen(now.Targets[0]) is { } there && screen.Contains(there.X, there.Y)))
-                Line(now.Targets[0], $"1  {Short(now, reader, now.Targets[0])}", settings.Now.Value, false);
+            if (settings.ShowGoals.Value && plan.Steps.FirstOrDefault(x => !x.Done && x.Targets.Length > 0) is { } now && !ByButton(now) && !lined.Contains(now.Targets[0]) && !(Screen(now.Targets[0]) is { } there && screen.Contains(there.X, there.Y)))
+                Line(now.Targets[0], $"1  {Short(now, reader, now.Targets[0])}{(now.Travel is { } castle ? $", travel to {castle.Name}" : "")}", settings.Now.Value, false);
         }
         foreach (var step in plan.Steps.Where(x => !x.Done && settings.ShowGoals.Value))
         {
@@ -45,19 +49,26 @@ public sealed class AtlasMarks(MarkSettings settings)
             {
                 number++;
                 if (!done.Add(at)) continue;
-                Mark(at, number.ToString(), number == 1 ? Short(step, reader, at) : null, color, number == 1 ? 1.35f : 1f, number == 1 && settings.Arrows.Value && !lined.Contains(at));
+                Mark(at, number.ToString(), number == 1 ? Short(step, reader, at) : null, color, number == 1 ? 1.35f : 1f, number == 1 && settings.Arrows.Value && !lined.Contains(at) && !ByButton(step), pulse: number == 1);
             }
             if (step.Targets.Length > 0) first = false;
         }
-        // Never an arrow: most of them are out of reach.
-        foreach (var c in settings.ShowGoals.Value ? plan.Castles ?? [] : [])
-            if (done.Add(c.At)) Mark(c.At, "FACTION WAR", c.Need, settings.Side.Value, 1f, false);
         if (settings.ShowUpkeep.Value)
             foreach (var (u, at) in plan.Upkeep.Where(x => x.Title == "Buy troops").SelectMany(x => x.Targets.Select(t => (x, t))).ToArray())
                 if (done.Add(at))
                 {
                     var troop = reader.War.Nodes.TryGetValue(at, out var n) ? n.Recruit?.Name : null;
                     Mark(at, "BUY", troop, settings.Side.Value, 0.8f, settings.Arrows.Value && u.Urgent, $"BUY {troop ?? "troops"}");
+                }
+        // The recruits wait in the stronghold: from far away nobody goes there for them.
+        if (settings.ShowUpkeep.Value)
+            foreach (var u in plan.Upkeep.Where(x => x.Hire))
+                foreach (var at in u.Targets.Where(done.Add))
+                {
+                    var war = reader.War;
+                    var label = $"HIRE {Economy.Num(war.Waiting.Sum(x => x.Count))}";
+                    var near = reader.Positions.TryGetValue(at, out var world) && Middle() is { } middle && Vector3.Distance(world, middle) <= HireReach;
+                    Mark(at, label, $"{Economy.Num(war.WaitingPower)} Power", settings.Side.Value, 1f, settings.Arrows.Value && u.Urgent && near, $"{label} recruits");
                 }
         if (settings.ShowRoutes.Value) foreach (var route in plan.Routes.Where(x => settings.ShowCommander(x.Commander).Value)) Route(route);
         if (settings.ShowLoot.Value)
@@ -75,14 +86,20 @@ public sealed class AtlasMarks(MarkSettings settings)
                 }
         return;
 
+        // A place of the atlas near the middle of the screen. Looking for it takes a while with thousands of maps, so it is kept as long as it is in sight.
+        Vector3? Middle()
+        {
+            if (_near is not { } old || project(old) is var o && (o == Vector2.Zero || !screen.Contains(o.X, o.Y)))
+                _near = Heading.Nearest(reader.Positions.Values, new(screen.X + screen.Width / 2, screen.Y + screen.Height / 2), project);
+            return _near;
+        }
+
         // From the middle of the screen to a place: the way to move the atlas.
         void Line(Pt at, string name, Color color, bool look)
         {
             var middle = new Vector2(screen.X + screen.Width / 2, screen.Y + screen.Height / 2);
             if (!reader.Positions.TryGetValue(at, out var world)) return;
-            // Looking for it takes a while with thousands of maps, so it is kept as long as it is in sight.
-            if (_near is not { } old || project(old) is var o && (o == Vector2.Zero || !screen.Contains(o.X, o.Y))) _near = Heading.Nearest(reader.Positions.Values, middle, project);
-            if (_near is not { } near || Heading.To(world, near, project) is not { } aim) return;
+            if (Middle() is not { } near || Heading.To(world, near, project) is not { } aim) return;
             lined.Add(at);
             var seen = screen.Contains(aim.At.X, aim.At.Y);
             var way = aim.At - middle;
@@ -156,7 +173,7 @@ public sealed class AtlasMarks(MarkSettings settings)
                     g.DrawLine(a, b, Math.Max(1, settings.Thickness.Value * 0.6f), Color.FromArgb(color.A * 2 / 3, color));
         }
 
-        void Mark(Pt at, string label, string? caption, Color color, float scale, bool arrow, string? far = null)
+        void Mark(Pt at, string label, string? caption, Color color, float scale, bool arrow, string? far = null, bool pulse = false)
         {
             if (Screen(at) is not { } p) return;
             var r = settings.Size.Value * scale;
@@ -165,8 +182,16 @@ public sealed class AtlasMarks(MarkSettings settings)
                 if (arrow) Arrow(p, (far ?? caption ?? label) + Away(p), color);
                 return;
             }
-            g.DrawCircle(p, r + 1, Back, settings.Thickness.Value + 2, Segments);
-            g.DrawCircle(p, r, color, settings.Thickness.Value, Segments);
+            var ring = r;
+            if (pulse)
+            {
+                // The ring breathes, and a second one runs outwards from it and fades.
+                var beat = Environment.TickCount64 % PulseMs / (float)PulseMs;
+                g.DrawCircle(p, r * (1 + beat), Color.FromArgb((int)(220 * (1 - beat)), color), settings.Thickness.Value, Segments);
+                ring *= 1 + 0.12f * MathF.Sin(beat * MathF.Tau);
+            }
+            g.DrawCircle(p, ring + 1, Back, settings.Thickness.Value + 2, Segments);
+            g.DrawCircle(p, ring, color, settings.Thickness.Value, Segments);
             Text(p + new Vector2(0, -r - 20), label, color);
             if (caption != null) Text(p + new Vector2(0, Math.Max(r + 6, BelowName)), caption, color);
         }
