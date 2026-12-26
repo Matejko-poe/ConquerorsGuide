@@ -49,6 +49,9 @@ public class StrategySettings
     [Menu("Commanders go outwards", "Offer them maps that lead away from the centre of the atlas and into new ground, not just the nearest ones")]
     public ToggleNode Outward { get; set; } = new(false);
 
+    [Menu("Commanders only scout", "No maps for loot: they get only the maps that lead to battles and castles you cannot reach yet")]
+    public ToggleNode Scout { get; set; } = new(true);
+
     [Menu("Buy troops for this many maps", "For each commander. Routes are as long as their Power allows")]
     public RangeNode<int> LongestQueue { get; set; } = new(20, 1, 40);
 
@@ -73,6 +76,7 @@ public class MarkSettings
     [Menu("Show marks")] public ToggleNode Show { get; set; } = new(true);
     [Menu("Show commander routes", "Thick lines: green for a good order, red for a detour, violet for the shorter way")] public ToggleNode ShowRoutes { get; set; } = new(true);
     [Menu("Show goals", "Numbered battles and castles")] public ToggleNode ShowGoals { get; set; } = new(true);
+    [Menu("Show lines to the castles", "From the middle of the screen to the castles to siege or to look at")] public ToggleNode ShowLines { get; set; } = new(true);
     [Menu("Show Althea's maps")] public ToggleNode ShowAlthea { get; set; } = new(true);
     [Menu("Show Vandros' maps")] public ToggleNode ShowVandros { get; set; } = new(true);
     [Menu("Show Castrian's maps")] public ToggleNode ShowCastrian { get; set; } = new(true);

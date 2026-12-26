@@ -17,12 +17,19 @@ public sealed class AtlasMarks(MarkSettings settings)
     private const float BelowName = 50;
     private static readonly Color Back = Color.FromArgb(215, 8, 8, 10);
 
+    private Vector3? _near;
+    /// <summary>What the lines to the castles came to, for the probe.</summary>
+    public readonly List<string> Drawn = [];
+
     public void Draw(Graphics g, GameReader reader, Plan plan, Func<Vector3, Vector2> project, RectangleF screen)
     {
         var done = new HashSet<Pt>();
         var tips = new List<Vector2>();
         var number = 0;
         var first = true;
+        var lined = new HashSet<Pt>();
+        Drawn.Clear();
+        if (settings.ShowLines.Value) foreach (var x in plan.Lines) Line(x);
         foreach (var step in plan.Steps.Where(x => !x.Done && settings.ShowGoals.Value))
         {
             var color = first ? settings.Now.Value : settings.Later.Value;
@@ -31,22 +38,25 @@ public sealed class AtlasMarks(MarkSettings settings)
             {
                 number++;
                 if (!done.Add(at)) continue;
-                Mark(at, number.ToString(), number == 1 ? Short(step, reader, at) : null, color, number == 1 ? 1.35f : 1f, number == 1 && settings.Arrows.Value);
+                Mark(at, number.ToString(), number == 1 ? Short(step, reader, at) : null, color, number == 1 ? 1.35f : 1f, number == 1 && settings.Arrows.Value && !lined.Contains(at));
             }
             if (step.Targets.Length > 0) first = false;
         }
+        // Never an arrow: most of them are out of reach.
+        foreach (var c in settings.ShowGoals.Value ? plan.Castles ?? [] : [])
+            if (done.Add(c.At)) Mark(c.At, "FACTION WAR", c.Need, settings.Side.Value, 1f, false);
         if (settings.ShowUpkeep.Value)
             foreach (var (u, at) in plan.Upkeep.Where(x => x.Title == "Buy troops").SelectMany(x => x.Targets.Select(t => (x, t))).ToArray())
                 if (done.Add(at))
                 {
                     var troop = reader.War.Nodes.TryGetValue(at, out var n) ? n.Recruit?.Name : null;
-                    Mark(at, "BUY", troop, settings.Side.Value, 0.8f, settings.Arrows.Value);
+                    Mark(at, "BUY", troop, settings.Side.Value, 0.8f, settings.Arrows.Value && u.Urgent);
                 }
         if (settings.ShowRoutes.Value) foreach (var route in plan.Routes.Where(x => settings.ShowCommander(x.Commander).Value)) Route(route);
         if (settings.ShowLoot.Value)
             foreach (var n in reader.War.Nodes.Values)
                 if (n.Loot && done.Add(n.At))
-                    Mark(n.At, "LOOT", null, settings.Later.Value, 1f, settings.Arrows.Value);
+                    Mark(n.At, "LOOT", null, settings.Later.Value, 1f, settings.Arrows.Value && !plan.Scouting);
         if (settings.ShowAvoid.Value)
             foreach (var at in plan.NotForCommanders.Where(done.Add))
                 if (Screen(at) is { } p && screen.Contains(p.X, p.Y))
@@ -57,6 +67,34 @@ public sealed class AtlasMarks(MarkSettings settings)
                     g.DrawLine(p + new Vector2(-r, r), p + new Vector2(r, -r), 3, red);
                 }
         return;
+
+        // From the middle of the screen to a castle: the way to move the atlas.
+        void Line(CastleLine castle)
+        {
+            var middle = new Vector2(screen.X + screen.Width / 2, screen.Y + screen.Height / 2);
+            if (!reader.Positions.TryGetValue(castle.At, out var world)) return;
+            // Looking for it takes a while with thousands of maps, so it is kept as long as it is in sight.
+            if (_near is not { } old || project(old) is var o && (o == Vector2.Zero || !screen.Contains(o.X, o.Y))) _near = Heading.Nearest(reader.Positions.Values, middle, project);
+            if (_near is not { } near || Heading.To(world, near, project) is not { } aim) return;
+            lined.Add(castle.At);
+            var color = castle.Look ? settings.Side.Value : lined.Count == 1 ? settings.Now.Value : settings.Later.Value;
+            var name = castle.Look ? $"Look at {castle.Name}: open?" : $"{lined.Count}  {castle.Name}";
+            var seen = screen.Contains(aim.At.X, aim.At.Y);
+            var way = aim.At - middle;
+            var length = way.Length();
+            const float gap = 40;
+            if (length > gap * 2 + settings.Size.Value)
+            {
+                way /= length;
+                // Far ends are cut: the line only has to leave the screen.
+                var end = middle + way * (seen ? length - settings.Size.Value * 1.35f - 4 : Math.Min(length, screen.Width + screen.Height));
+                g.DrawLine(middle + way * gap, end, settings.Thickness.Value + 3, Color.FromArgb(120, Back));
+                g.DrawLine(middle + way * gap, end, settings.Thickness.Value, Color.FromArgb(castle.Look ? 130 : 190, color));
+            }
+            if (seen) { if (castle.Look) Mark(castle.At, name, null, color, 1f, false); }
+            else Arrow(aim.At, name + FormattableString.Invariant($", {Math.Max(aim.Pixels / screen.Width, 0.1f):0.#} screens away"), color);
+            Drawn.Add(FormattableString.Invariant($"{name} at {aim.At.X:0},{aim.At.Y:0} seen {seen} {aim.Pixels:0} px, plain {project(world).X:0},{project(world).Y:0}"));
+        }
 
         // The next maps of a commander: green what is queued in the right place, violet what is to be added. Red: the present way, when it is
         // a detour. Numbers and orders only for the selected commander, the others stay faint.
@@ -117,13 +155,20 @@ public sealed class AtlasMarks(MarkSettings settings)
             var r = settings.Size.Value * scale;
             if (!screen.Contains(p.X, p.Y))
             {
-                if (arrow) Arrow(p, caption ?? label, color);
+                if (arrow) Arrow(p, (caption ?? label) + Away(p), color);
                 return;
             }
             g.DrawCircle(p, r + 1, Back, settings.Thickness.Value + 2, Segments);
             g.DrawCircle(p, r, color, settings.Thickness.Value, Segments);
             Text(p + new Vector2(0, -r - 20), label, color);
             if (caption != null) Text(p + new Vector2(0, Math.Max(r + 6, BelowName)), caption, color);
+        }
+
+        // How far to move the atlas: the arrow alone looks the same for the next hill and the other end of the world.
+        string Away(Vector2 p)
+        {
+            var screens = Math.Max(Math.Abs(p.X - screen.X - screen.Width / 2) / screen.Width, Math.Abs(p.Y - screen.Y - screen.Height / 2) / screen.Height);
+            return screens < 1 ? "" : FormattableString.Invariant($", {screens:0.#} screens away");
         }
 
         void Arrow(Vector2 to, string label, Color color)

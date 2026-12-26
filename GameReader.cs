@@ -64,9 +64,12 @@ public sealed partial class GameReader(GameController game)
         if (!War.AtlasOpen)
         {
             (War.Selected, War.SelectedSure, _clicked, AvatarAt) = (-1, false, false, null);
+            (_openedAt, _passes, War.Settled) = (0, 0, false);
             War.Rest();
             return changed;
         }
+        if (_openedAt == 0) _openedAt = now;
+        War.Settled = _passes >= 2 && now - _openedAt > 6000;
         ReadClick(map!);
         AvatarAt = War.Selected >= 0 && Environment.TickCount64 - _selectedAt > Settle && Label(map.AtlasPanel)?.GetClientRectCache is { Width: > 0 } r ? new(r.Center.X, r.Y + r.Height * 0.6f) : null;
 
@@ -84,6 +87,8 @@ public sealed partial class GameReader(GameController game)
 
     private bool _named;
     private uint _area;
+    private long _openedAt;
+    private int _passes;
 
     private void ReadTroops()
     {
@@ -166,6 +171,10 @@ public sealed partial class GameReader(GameController game)
                 Join(to, from);
             }
         }
+        // The game knows only the links around the screen: those seen before stay.
+        foreach (var (at, near) in War.Links)
+            if (!links.TryGetValue(at, out var set)) links[at] = near;
+            else set.UnionWith(near);
         War.Links = links;
 
         void Join(Pt a, Pt b)
@@ -185,6 +194,7 @@ public sealed partial class GameReader(GameController game)
             if (_cursor >= all.Count)
             {
                 _cursor = 0;
+                _passes++;
                 AtlasRead = true;
                 if (_passAt - _selectedAt >= Settle)
                 {
@@ -318,6 +328,14 @@ public sealed partial class GameReader(GameController game)
         // The ring is also on locked maps: those next to a map that is already queued.
         if (seconds > 0 || loot || node.Completed || !ring && !node.Unlocked && War.Selected >= 0) War.CanSend.Remove(node.At);
         else if (ring) War.CanSend.Add(node.At);
+        if (ring) War.NoRing.Remove(node.At);
+        else if (node.Unlocked && War.Selected >= 0 && War.SelectedSure && !War.NoRing.Contains(node.At) && OnScreen(e)) War.NoRing.Add(node.At);
+
+        bool OnScreen(Element x)
+        {
+            var (at, all) = (x.GetClientRect().Center, game.Window.GetWindowRectangleTimeCache.Size);
+            return x.IsVisible && at.X > 0 && at.Y > 0 && at.X < all.X && at.Y < all.Y;
+        }
     }
 
     /// <summary>"36:33" is minutes and seconds, "1:10h" hours and minutes. 0 for anything else.</summary>

@@ -107,7 +107,9 @@ public sealed class WarState
     public bool SelectedSure;
     /// <summary>The maps each commander is to do next, in order. Lasts while the queue is being rearranged.</summary>
     public readonly List<Pt>[] Ahead = [[], [], []];
-    public bool AheadOutward;
+    public bool AheadOutward, AheadScout;
+    /// <summary>The atlas has been open for a while: the game needs some seconds to load what is around the screen.</summary>
+    public bool Settled;
     /// <summary>Since when the next map of each plan has had no ring although the commander is selected.</summary>
     public DateTime?[] Blocked = new DateTime?[3];
     /// <summary>The portraits have been read since the plugin started.</summary>
@@ -120,6 +122,8 @@ public sealed class WarState
     public Dictionary<Pt, Trip> Trips = [];
     /// <summary>Maps the game ringed while a commander was selected: those they can be sent to.</summary>
     public HashSet<Pt> CanSend = [];
+    /// <summary>Open maps on the screen without a ring while a commander was selected: nobody can be sent there.</summary>
+    public HashSet<Pt> NoRing = [];
     public string RarityBonus = "", CastlesHeld = "";
     public Dictionary<Pt, int> EnemyPower = [];
     /// <summary>Power a map asks for before it can be entered, by you or by the selected commander.</summary>
@@ -279,6 +283,9 @@ public sealed class WarState
     /// <summary>Castles that were closed when they were seen last, and may be open by now.</summary>
     public int MaybeOpen => Math.Max(0, 3 - Of(NodeKind.StoryCastle).Count()) + Math.Min(FightsSince, Of(NodeKind.StoryCastle).Count(x => x is { Unsure: true, Ready: false }));
 
+    /// <summary>"2 of 3", or "1-2 of 3" when a battle may have opened one that has not been seen since.</summary>
+    public string CastlesOpen => Of(NodeKind.StoryCastle).Count(x => x.Ready) is var open && MaybeOpen > 0 ? $"{open}-{Math.Min(3, open + MaybeOpen)} of 3" : $"{open} of 3";
+
     /// <summary>A battle can reopen any castle, a siege closes its own. The game tells about neither until the castle is near the part of the atlas on the screen.</summary>
     public void Entered(string areaId)
     {
@@ -323,7 +330,22 @@ public sealed record CommanderPlan(string Name, Squad[] Army, double Power, doub
 /// <summary>Who leads how much: the player first, then the commanders.</summary>
 public sealed record Share(string Who, double Has, bool Ok, string Advice);
 
-public sealed record Plan(StrategyInfo Strategy, Step[] Steps, Upkeep[] Upkeep, Share[] Split, CommanderPlan[] Commanders, Pt[] SendTo, CommanderRoute[] Routes, TroopPlan? Troops, Pt[] NotForCommanders, string ArmyAdvice, string BuyAdvice);
+public sealed record Plan(StrategyInfo Strategy, Step[] Steps, Upkeep[] Upkeep, Share[] Split, CommanderPlan[] Commanders, Pt[] SendTo, CommanderRoute[] Routes, TroopPlan? Troops, Pt[] NotForCommanders, string ArmyAdvice, string BuyAdvice, CastleNote[]? Castles = null, Stage? Stage = null, bool Scouting = false)
+{
+    /// <summary>Castles to move the atlas to: those to siege now, and those that have to be seen again.</summary>
+    public CastleLine[] Lines { get; init; } = [];
+}
+
+/// <param name="Look">Only has to come on the screen for a moment: it may be open by now.</param>
+public sealed record CastleLine(Pt At, string Name, bool Look);
+
+/// <summary>Where the player stands in the cycle of battles and castles.</summary>
+public sealed record Stage(string Title, string Detail);
+
+/// <summary>A castle of the faction war the player can get to.</summary>
+/// <param name="Need">What it asks for, in words.</param>
+/// <param name="Reach">The player owns that much Power.</param>
+public sealed record CastleNote(Pt At, string Name, string Need, bool Reach);
 
 public enum StrategyId { Auto, Story, Campaign, SignetLoop, SeviraLoop, SmallArmy, BigArmy, Commanders }
 

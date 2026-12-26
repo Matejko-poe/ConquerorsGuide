@@ -12,6 +12,8 @@ public sealed record CommanderRoute(int Commander, Pt Start, Pt[] Best, Pt[]? Ac
 {
     /// <summary>Maps to add that the game does not offer yet: it may open them once the ones before are queued or done.</summary>
     public Pt[] Later { get; init; } = [];
+    /// <summary>The battles and castles a scout opens the way to.</summary>
+    public string Goal { get; init; } = "";
     public bool Good => Actual == null || Saves < Routes.WorthIt;
     /// <summary>The next maps in order, queued or not.</summary>
     public Pt[] Plan { get; init; } = [];

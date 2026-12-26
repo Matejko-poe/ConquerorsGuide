@@ -15,6 +15,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     /// <summary>What survives a restart of the HUD.</summary>
     private sealed class Memory
     {
+        /// <summary>Three castles were open and are being cleared in a row.</summary>
         public bool CastlePhase;
         public List<RunRecord> Runs = [];
         public Dictionary<string, int> EnemyPower = [];
@@ -27,7 +28,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         public HashSet<string>? Mine;
         /// <summary>The next maps planned for each commander.</summary>
         public string[][] Ahead = [];
-        public bool AheadOutward;
+        public bool AheadOutward, AheadPlaces;
         /// <summary>Where the commanders were seen last.</summary>
         public string[] Avatars = [];
         /// <summary>Power lost on commander maps, as a part of the Power those maps asked for.</summary>
@@ -35,7 +36,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         /// <summary>Power of the commanders over time: shows what their maps cost.</summary>
         public List<string> CommanderLog = [];
         public HashSet<string> Built = [];
-        /// <summary>Castles and the other landmarks: the game tells only about those near the screen.</summary>
+        /// <summary>Castles, battles to fight and the other landmarks: the game tells only about those near the screen.</summary>
         public List<Place> Places = [];
         /// <summary>The league they belong to.</summary>
         public string PlacesOf = "";
@@ -44,7 +45,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         public float[]? ButtonAt;
     }
 
-    private sealed record Place(int X, int Y, string AreaId, string Name, bool Visited, bool Unlocked, bool Completed, bool Unsure, float[]? World);
+    private sealed record Place(int X, int Y, string AreaId, string Name, bool Visited, bool Unlocked, bool Completed, bool Unsure, float[]? World, string[]? Content = null);
 
     private readonly SettingsMenu _menu = new();
     private GameReader? _reader;
@@ -62,7 +63,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     private double _loot, _lastOwn;
     private readonly double?[] _lastLed = new double?[3];
     private string _fault = "";
-    private bool _recalled;
+    private bool _recalled, _atlasSeen;
+    private long _nextAtlas;
     private string _places = "";
 
     private string MemoryFile => Path.Combine(ConfigDirectory, "memory.json");
@@ -87,7 +89,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         foreach (var (key, trip) in _memory.Orders)
             if (At(key) is { } at) _reader.War.Trips[at] = trip;
         for (var i = 0; i < Math.Min(3, _memory.Ahead.Length); i++) _reader.War.Ahead[i].AddRange(_memory.Ahead[i].Select(At).OfType<Pt>());
-        _reader.War.AheadOutward = _memory.AheadOutward;
+        (_reader.War.AheadOutward, _reader.War.AheadScout) = (_memory.AheadOutward, _memory.AheadPlaces);
         for (var i = 0; i < Math.Min(3, _memory.Avatars.Length); i++) _reader.War.Avatar[i] = At(_memory.Avatars[i]);
         _reader.War.Note = QueueLog;
         Array.Fill(_reader.War.Regrow, true);
@@ -116,10 +118,21 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
 
     private static Pt? At(string key) => key.Split(',') is [var x, var y] && int.TryParse(x, out var px) && int.TryParse(y, out var py) ? new Pt(px, py) : null;
 
-    public override void OnUnload() { GameFocus.Release(); _mover?.Release(); Save(); }
-    public override void OnClose() { GameFocus.Release(); _mover?.Release(); Save(); }
+    public override void OnUnload() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
+    public override void OnClose() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
 
-    private static bool Landmark(AtlasNode x) => x.Kind is NodeKind.StoryCastle or NodeKind.Sanctuary or NodeKind.FrozenLake or NodeKind.Bastion;
+    private string AtlasFile => Path.Combine(ConfigDirectory, "atlas.json");
+
+    /// <summary>When the atlas is closed, once in a while when it stays open, and at the end.</summary>
+    private void SaveAtlas()
+    {
+        if (_reader is not { AtlasRead: true } || !_recalled || !_atlasSeen) return;
+        _atlasSeen = false;
+        try { AtlasBook.From(_reader.War, _reader.Positions).Save(AtlasFile); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _fault = "atlas.json could not be written: " + e.Message; }
+    }
+
+    private static bool Landmark(AtlasNode x) => x.Kind is NodeKind.StoryCastle or NodeKind.Sanctuary or NodeKind.FrozenLake or NodeKind.Bastion || x is { Kind: NodeKind.Battle, Ready: true };
 
     /// <summary>Puts the landmarks back that were seen in this league, once the league is known.</summary>
     private void Recall(GameReader reader)
@@ -137,9 +150,11 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         {
             var at = new Pt(p.X, p.Y);
             var missed = war.FightsSince > _memory.FightsSince; // a battle entered before this was read
-            if (!war.Nodes.TryAdd(at, new AtlasNode { At = at, AreaId = p.AreaId, Name = p.Name, Visited = p.Visited, Unlocked = p.Unlocked, Completed = p.Completed, Unsure = p.Unsure || missed })) continue;
+            if (!war.Nodes.TryAdd(at, new AtlasNode { At = at, AreaId = p.AreaId, Name = p.Name, Visited = p.Visited, Unlocked = p.Unlocked, Completed = p.Completed, Unsure = p.Unsure || missed, Content = p.Content ?? [] })) continue;
             if (p.World is [var x, var y, var z]) reader.Positions.TryAdd(at, new(x, y, z));
         }
+        try { AtlasBook.Load(AtlasFile)?.Into(war, reader.Positions); }
+        catch (Exception e) when (e is IOException or JsonException) { _fault = "atlas.json could not be read: " + e.Message; }
     }
 
     private void Save()
@@ -148,14 +163,14 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         if (_recalled)
         {
             _memory.Places = [.. _reader.War.Nodes.Values.Where(Landmark)
-                .Select(x => new Place(x.At.X, x.At.Y, x.AreaId, x.Name, x.Visited, x.Unlocked, x.Completed, x.Unsure, _reader.Positions.TryGetValue(x.At, out var w) ? [w.X, w.Y, w.Z] : null))];
+                .Select(x => new Place(x.At.X, x.At.Y, x.AreaId, x.Name, x.Visited, x.Unlocked, x.Completed, x.Unsure, _reader.Positions.TryGetValue(x.At, out var w) ? [w.X, w.Y, w.Z] : null, x.Content))];
             _memory.FightsSince = _reader.War.FightsSince;
         }
         _memory.EnemyPower = _reader.War.EnemyPower.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         _memory.Refused = [.. _reader.War.Refused.Select(x => $"{x.X},{x.Y}")];
         _memory.CanSend = [.. _reader.War.CanSend.Select(x => $"{x.X},{x.Y}")];
         _memory.Ahead = [.. _reader.War.Ahead.Select(x => x.Select(p => $"{p.X},{p.Y}").ToArray())];
-        _memory.AheadOutward = _reader.War.AheadOutward;
+        (_memory.AheadOutward, _memory.AheadPlaces) = (_reader.War.AheadOutward, _reader.War.AheadScout);
         _memory.Avatars = [.. _reader.War.Avatar.Select(x => x is { } p ? $"{p.X},{p.Y}" : "")];
         _memory.Orders = _reader.War.Trips.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         try
@@ -177,6 +192,12 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             var fresh = _reader.Tick(now);
             var war = _reader.War;
             Recall(_reader);
+            _atlasSeen |= war.AtlasOpen;
+            if (_atlasSeen && (!war.AtlasOpen || now >= _nextAtlas))
+            {
+                if (_nextAtlas > 0) SaveAtlas();
+                _nextAtlas = now + 60_000;
+            }
             // At once: the castles may not come near the screen again for a long time.
             var places = $"{war.FightsSince} {string.Join(" ", war.Nodes.Values.Where(Landmark).Select(x => $"{x.At} {x.Unlocked} {x.Completed} {x.Unsure}"))}";
             if (_recalled && places != _places) { _places = places; Save(); }
@@ -239,7 +260,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         }
         var hold = StrongholdView.From(war, _memory.Built);
         if (!hold.Built.SetEquals(_memory.Built)) { _memory.Built = [.. hold.Built]; Save(); }
-        var planner = new Planner(economy, tuning, new(options.BurningFirst.Value, options.LowerEnemyPower.Value, options.Commanders.Value, options.Outward.Value));
+        var planner = new Planner(economy, tuning, new(options.BurningFirst.Value, options.LowerEnemyPower.Value, options.Commanders.Value, options.Outward.Value, options.Scout.Value));
         var plan = planner.Build(war, Economy.Pick(strategies, options.Selected()), _memory.CastlePhase, hold);
         // Without the atlas the story looks unfinished and every step would be wrong.
         if (!_reader.AtlasRead)
@@ -253,12 +274,12 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             Save();
             File.WriteAllText(Path.Combine(ConfigDirectory, "plan.json"), JsonConvert.SerializeObject(new
             {
-                Castles = war.Of(NodeKind.StoryCastle).Select(x => $"{x.Name} {x.At.X},{x.At.Y} {(x.Ready ? "open" : "closed")}{(x.Unsure ? " unsure" : "")}"), war.FightsSince, war.MaybeOpen, Nodes = war.Nodes.Count, Links = war.Links.Count, _reader.AtlasRead, Positions = _reader.Positions.Count, war.InHub, war.AtlasOpen, war.Supplies, war.HighWaystones, war.Signets,
+                Castles = war.Of(NodeKind.StoryCastle).Select(x => $"{x.Name} {x.At.X},{x.At.Y} {(x.Ready ? "open" : "closed")}{(x.Unsure ? " unsure" : "")}"), war.FightsSince, war.MaybeOpen, war.Settled, Nodes = war.Nodes.Count, Links = war.Links.Count, _reader.AtlasRead, Positions = _reader.Positions.Count, war.InHub, war.AtlasOpen, war.Supplies, war.HighWaystones, war.Signets,
                 war.CommanderAlert, war.CommanderPower, war.Armies, war.Avatar, _reader.AvatarAt, _reader.PassMs,
                 // Which locked maps the game lets a commander go to, and what they are next to.
                 Opened = war.CanSend.Where(x => war.Nodes.TryGetValue(x, out var n) && !n.Unlocked).Select(x => $"{x} next to {string.Join(" ", war.Links.GetValueOrDefault(x, []).Select(Beside))}"),
                 Closed = war.Trips.Where(x => x.Value.Owner == war.Selected).SelectMany(x => war.Links.GetValueOrDefault(x.Key, [])).Distinct()
-                    .Where(x => !war.CanSend.Contains(x) && !war.Trips.ContainsKey(x) && war.Nodes.TryGetValue(x, out var n) && n is { Unlocked: false, Kind: NodeKind.Map }).Select(x => $"{x} content {war.Nodes[x].Content.Length}"), Required = war.RequiredPower.Select(x => $"{x.Key} {x.Value}"), Enemy = war.EnemyPower.Select(x => $"{x.Key} {x.Value}"), Siege = war.NeedSiege, war.Refused, CanSend = war.CanSend.Count, war.CommanderTime, war.CommanderStatus, war.Arrival, war.Selected, war.Mine, _memory.CommanderLosses, Gold = war.Gold, Trips = war.Trips.OrderBy(x => x.Value.Owner).Select(x => $"{Planner.CommanderNames[x.Value.Owner]} {x.Key} {x.Value.Time.Seconds / 60} min running {x.Value.Running} asks {x.Value.Power} seq {x.Value.Seq}"), Loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.At), war.CastlesHeld, war.OwnPower, Prices = _prices.Count, Notice = notice, hold.HoursWaiting, hold.Built, Fault = _fault, Plan = plan,
+                    .Where(x => !war.CanSend.Contains(x) && !war.Trips.ContainsKey(x) && war.Nodes.TryGetValue(x, out var n) && n is { Unlocked: false, Kind: NodeKind.Map }).Select(x => $"{x} content {war.Nodes[x].Content.Length}"), Required = war.RequiredPower.Select(x => $"{x.Key} {x.Value}"), Enemy = war.EnemyPower.Select(x => $"{x.Key} {x.Value}"), Siege = war.NeedSiege, war.Refused, CanSend = war.CanSend.Count, war.CommanderTime, war.CommanderStatus, war.Arrival, war.Selected, war.Mine, _memory.CommanderLosses, Gold = war.Gold, Trips = war.Trips.OrderBy(x => x.Value.Owner).Select(x => $"{Planner.CommanderNames[x.Value.Owner]} {x.Key} {x.Value.Time.Seconds / 60} min running {x.Value.Running} asks {x.Value.Power} seq {x.Value.Seq}"), Loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.At), war.CastlesHeld, war.OwnPower, Prices = _prices.Count, Notice = notice, hold.HoursWaiting, hold.Built, Fault = _fault, Lines = _marks?.Drawn.ToArray(), Plan = plan,
                 Income = strategies.Select(x => $"{x.Name}: {x.PerHour:0.0} {x.Blocker}"),
             }, Formatting.Indented));
         }

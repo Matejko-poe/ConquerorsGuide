@@ -116,7 +116,8 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
     {
         var m = settings.Marks;
         Text(Dim, "Show on the atlas");
-        Chip("Goals", Tint(m.Now.Value), m.ShowGoals, "Numbered battles, castles and the way to them", true);
+        Chip("Goals", Tint(m.Now.Value), m.ShowGoals, "Numbered castles and battles, and the castles of the faction war near you", true);
+        Chip("Castle lines", Tint(m.Now.Value), m.ShowLines, "Lines from the middle of the screen to the castles to siege or to look at: move the atlas along them");
         for (var i = 0; i < 3; i++) Chip($"{i + 1} {Planner.CommanderNames[i]}", Tint(m.Commander(i)), m.ShowCommander(i), "Route, numbers and orders of this commander");
         Chip("Loot", Tint(m.Later.Value), m.ShowLoot, "Maps where loot of a commander waits");
         Chip("Buy", Tint(m.Side.Value), m.ShowUpkeep, "Outposts worth buying from");
@@ -132,6 +133,18 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         var numbers = new string[steps.Length];
         for (int i = 0, n = 0; i < steps.Length; n += steps[i++].Targets.Length)
             numbers[i] = steps[i].Targets.Length switch { 0 => "", 1 => $"{n + 1}  ", var many => $"{n + 1}-{n + many}  " };
+        if (view.Plan.Stage is { } stage) Card("stage", Gold, () =>
+        {
+            Text(Gold, stage.Title);
+            var first = true;
+            foreach (var c in war.Of(NodeKind.StoryCastle).OrderBy(x => x.AreaId, StringComparer.Ordinal))
+            {
+                Badge(first, $"{c.Name.Replace(" Castle", "")}: {(c.Ready ? "OPEN" : c.Unsure && war.FightsSince > 0 ? "closed?" : "closed")}", c.Ready ? Good : c.Unsure ? Warn : Dim);
+                if (c.Unsure) Tip("Closed when it was last on the screen. A battle since then may have opened it");
+                first = false;
+            }
+            if (!settings.Window.Small.Value) Text(Dim, stage.Detail);
+        });
         Card("now", Good, () =>
         {
             if (steps.Length == 0) { Text(Dim, "Nothing to do right now."); return; }
@@ -153,6 +166,11 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         {
             Text(Bad, "! " + u.Title);
             Tip(u.Detail);
+        }
+        foreach (var c in view.Plan.Castles?.Where(x => !x.Reach) ?? [])
+        {
+            Text(Dim, $"{c.Name} (faction war): {c.Need}");
+            Tip("Marked on the atlas. Its garrison is made of the armies of other players, often hundreds of thousands of Power");
         }
         if (steps.Length < 2 || !Section("NEXT STEPS", settings.Window.StepsOpen)) return;
         for (var i = 1; i < steps.Length; i++)
@@ -198,9 +216,12 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         if (settings.Window.Small.Value) return;
 
         var outward = settings.Strategy.Outward.Value;
-        if (ImGui.Checkbox("Lead them away from the centre", ref outward)) settings.Strategy.Outward.Value = outward;
+        if (!view.Plan.Scouting && ImGui.Checkbox("Lead them away from the centre", ref outward)) settings.Strategy.Outward.Value = outward;
+        var scout = settings.Strategy.Scout.Value;
+        if (ImGui.Checkbox("Only scout, no maps for loot", ref scout)) settings.Strategy.Scout.Value = scout;
+        Tip("No maps for loot. They get only the maps that lead to battles and castles you cannot reach yet");
         var loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.Name).ToArray();
-        if (loot.Length > 0) Text(Good, $"Loot waits: {string.Join(", ", loot)}");
+        if (loot.Length > 0 && !view.Plan.Scouting) Text(Good, $"Loot waits: {string.Join(", ", loot)}");
         if (war.WaitingPower > 0) Text(Warn, $"Hire {Economy.Num(war.Waiting.Sum(x => x.Count))} recruits in the stronghold: {Economy.Num(war.WaitingPower)} Power");
         if (view.Plan.Upkeep.Any(x => x.Title == "Buy troops"))
         {
@@ -225,6 +246,8 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             if (trips.Length > 0) Right(Dim, $"{Planner.Maps(trips.Length)}, done {End(trips, route):HH:mm}");
             if (part is { } p) Bar(color, p);
 
+            if (route is { Goal.Length: > 0 }) Text(Good, $"Opens the way to {route.Goal}");
+            else if (view.Plan.Scouting && route is { Plan.Length: 0 } && trips.Length == 0 && war.Avatar[i] != null) Text(Dim, c.Maps < 1 ? "Too little Power for a map" : "Nothing to scout from here: leave them be");
             if (war.CommanderAlert[i]) Text(Bad, "Asks for you: click the portrait");
             if (c.Has != null) Text(c.Maps < 5 ? Warn : Dim, $"Power for {Planner.Maps(c.Maps)}, {(route?.Plan.Length ?? 0) + trips.Count(x => x.Value.Running)} planned");
             Tip("Every map costs about the Power it asks for. More troops make the route longer: buy at an outpost, then hand them out.");

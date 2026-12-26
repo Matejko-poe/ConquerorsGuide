@@ -58,11 +58,11 @@ public sealed class Economy(Func<string, double> divines, Tuning tuning)
         [
             new(StrategyId.Story, "Finish the questline", "Bastion, faction, three castles, Sevira. Unlocks everything else.", null, null, "",
                 "one Perfect material of your choice at the end", [$"Best choice now: {Best("Sovereign Iron", "Undying Hide", "Eternal Gold")}"], !done, done ? "Already finished" : ""),
-            new(StrategyId.Campaign, "Army campaign", "Fight battle after battle and take every castle as soon as it opens. The most fighting, the least waiting.",
+            new(StrategyId.Campaign, "Army campaign", "Fight battle after battle and take every castle as soon as it opens.",
                 HasPrices ? campaign * perHour : null, HasPrices ? campaign : null, "run",
                 $"live prices, a castle after {100 * tuning.BeckonChance:0}% of battles, {pace}; War Spoils and vault loot come on top",
-                ["Same rewards as the Signet loop, but you never hold a castle back"], loopBlocker == "", loopBlocker),
-            new(StrategyId.SignetLoop, "Signet loop (sell)", "3 battles with Beckon Warlord, 3 castles, sell the Signets. Steady income.",
+                ["Same rewards as the Signet loop, but no castle waits for the others"], loopBlocker == "", loopBlocker),
+            new(StrategyId.SignetLoop, "Signet loop (sell)", "Battles with Beckon Warlord until three castles are open, then the three castles in a row, sell the Signets. Steady income.",
                 HasPrices ? cycle * perHour / 6 : null, HasPrices ? cycle : null, "6 runs",
                 $"live prices, {pace}; raw Divines, War Spoils and vault loot come on top",
                 [$"3 Signets at {100 * tuning.SignetChance:0}% drop chance: {D(signets)}", $"3 Bloodvials: {D(vials)}",
@@ -117,7 +117,7 @@ public sealed class Economy(Func<string, double> divines, Tuning tuning)
 
     public double ExpectedEnemy(WarState war)
     {
-        var known = war.Nodes.Values.Where(x => x.Ready && x.Kind != NodeKind.Map && war.EnemyPower.ContainsKey(x.At)).Select(x => (double)war.EnemyPower[x.At]).ToArray();
+        var known = war.Nodes.Values.Where(x => x.Ready && x.Kind is not (NodeKind.Map or NodeKind.PlayerCastle) && war.EnemyPower.ContainsKey(x.At)).Select(x => (double)war.EnemyPower[x.At]).ToArray();
         return known.Length > 0 ? known.Max() : tuning.TypicalEnemyPower;
     }
 
