@@ -50,6 +50,11 @@ public sealed partial class GameReader(GameController game)
         War.AreaId = area?.Area?.Id ?? "";
         War.AreaName = area?.Name ?? "";
         War.InHub = area is { IsHideout: true } or { IsTown: true } || War.AreaId.Contains("Hideout") || War.AreaId.Contains("Town");
+        if (!War.InHub && War.AreaId != "" && area!.Hash != _area)
+        {
+            _area = area.Hash; // not again through another portal to the same place
+            War.Entered(War.AreaId);
+        }
         var map = game.IngameState.IngameUi.WorldMap;
         War.AtlasOpen = map is { IsVisible: true } && map.AtlasPanel is { IsVisible: true };
 
@@ -78,6 +83,7 @@ public sealed partial class GameReader(GameController game)
     }
 
     private bool _named;
+    private uint _area;
 
     private void ReadTroops()
     {
@@ -204,6 +210,7 @@ public sealed partial class GameReader(GameController game)
             node.Visited = e.IsVisited;
             node.Unlocked = e.IsUnlocked;
             node.Completed = e.IsCompleted;
+            if (node.Kind == NodeKind.StoryCastle) War.Saw(node);
             if (ready && !node.Ready) { War.EnemyPower.Remove(at); War.RequiredPower.Remove(at); War.NeedSiege.Remove(at); } // finished: a reopened castle has a new enemy
             if (node.Kind == NodeKind.Map) ReadTrip(node, e); // locked ones too: a commander opens the way to them
             // The loader stumbles over a node that the game is just changing: it keeps what was read before.

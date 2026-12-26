@@ -44,6 +44,8 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
     private List<Step> Story(WarState war)
     {
         var steps = new List<Step>();
+        // The game tells only about the part of the atlas around the screen: far from the castles a finished questline looks like a new one.
+        if (war.Faction != "" && (war.Of(NodeKind.StoryCastle).Count() < 3 || !war.Of(NodeKind.Sanctuary).Any())) steps.Add(Look(war));
         var bastion = war.Of(NodeKind.Bastion).FirstOrDefault();
         steps.Add(new("Claim The Last Bastion", "It becomes your stronghold.", ["Clear it with your highest Waystone"], At(bastion), bastion?.Completed == true));
         steps.Add(new("Choose a faction", "Win the besieged village, then swear to a faction. Switching later destroys your buildings.",
@@ -74,12 +76,17 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
 
         if (!castlePhase)
         {
+            // Castles out of sight may have reopened: look before fighting for one that is open already.
+            var maybe = war.MaybeOpen;
+            var look = open.Length + maybe >= 3;
+            if (look) steps.Add(Look(war));
+            need = look ? 1 : need - maybe;
             var battles = Battles(war).Take(need).ToArray();
             for (var i = 0; i < battles.Length; i++)
-                steps.Add(BattleStep(war, battles[i], $"Battle {3 - need + i + 1} of 3: {battles[i].Name}", eco.ArmyFor(Enemy(war, battles[i])), true));
+                steps.Add(BattleStep(war, battles[i], look ? $"If a castle is still closed: {battles[i].Name}" : $"Battle for castle {(maybe > 0 ? $"{open.Length + i + 1}-{open.Length + i + 1 + maybe}" : open.Length + i + 1)} of 3: {battles[i].Name}", eco.ArmyFor(Enemy(war, battles[i])), true));
             if (battles.Length < need)
                 steps.Add(Explore(war, need - battles.Length));
-            steps.Add(new("Then clear the three reopened castles", "Leave them closed until all three are open: the button opens a random completed one.", [], []));
+            steps.Add(new("Then clear the three reopened castles", $"{CastleNews(war)} Wait with the sieges until all three are open: the button opens a random closed one.", [], []));
         }
         else
             foreach (var c in open)
@@ -99,6 +106,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
         var steps = new List<Step>();
         if (war.Supplies < Math.Max(tuning.BattleSupplies, tuning.CastleSupplies))
             steps.Add(SupplyRun(war, $"{Economy.Num(war.Supplies)} Supplies do not cover the next fight."));
+        if (war.MaybeOpen > 0) steps.Add(Look(war));
         foreach (var c in war.Of(NodeKind.StoryCastle).Where(x => x.Ready).OrderBy(x => Known(war, x)))
             steps.Add(new($"Siege {c.Name}", $"Drops {SignetOf(c)} and a vault. {EnemyText(war, c)}", CastleHow(war, c), [c.At]));
         foreach (var b in Battles(war).Take(Math.Max(1, Ahead - steps.Count)))
@@ -163,6 +171,19 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
             $"Aim for about {Economy.Num(army)} Power",
             beckon ? "Last room: click Beckon Warlord BEFORE leaving, it reopens a castle" : "Take the Gold cache before leaving", Spoils,
         ], [b.At]);
+
+    /// <summary>Only what is near the screen is known, so the player has to move the atlas to the castles.</summary>
+    private static Step Look(WarState war)
+    {
+        var known = war.Of(NodeKind.StoryCastle).OrderBy(x => x.AreaId, StringComparer.Ordinal).ToArray();
+        return new("Look at your castles on the atlas",
+            (war.FightsSince > 0 ? $"{war.FightsSince} {(war.FightsSince == 1 ? "battle" : "battles")} since they were on the screen, so some may be open. " : "") + "The game only tells about the part of the atlas you look at.",
+            [known.Length >= 3 ? "Move the atlas along the arrow, the guide counts by itself" : "Move the atlas to Rathmire Castle, Lazarin Castle and Morukoa Castle, and to The Sanguar Sanctuary. The guide remembers them"],
+            At(known.FirstOrDefault(x => x is { Unsure: true, Ready: false })), Look: true);
+    }
+
+    private static string CastleNews(WarState war) =>
+        string.Join(" ", war.Of(NodeKind.StoryCastle).OrderBy(x => x.AreaId, StringComparer.Ordinal).Select(x => $"{x.Name}: {(x.Ready ? "open" : x.Unsure ? "not seen since the last battle" : "closed")}."));
 
     private string[] CastleHow(WarState war, AtlasNode c) =>
     [
@@ -297,7 +318,7 @@ public sealed class Planner(Economy eco, Tuning tuning, PlanOptions options)
 
     private (AtlasNode? Node, double Enemy) NextFight(WarState war, List<Step> steps)
     {
-        var next = steps.Where(x => !x.Done).SelectMany(x => x.Targets).Select(x => war.Nodes.GetValueOrDefault(x)).FirstOrDefault(x => x is { Kind: NodeKind.Battle or NodeKind.StoryCastle });
+        var next = steps.Where(x => x is { Done: false, Look: false }).SelectMany(x => x.Targets).Select(x => war.Nodes.GetValueOrDefault(x)).FirstOrDefault(x => x is { Kind: NodeKind.Battle or NodeKind.StoryCastle });
         return (next, next == null ? eco.ExpectedEnemy(war) : Enemy(war, next));
     }
 

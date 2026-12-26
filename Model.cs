@@ -57,6 +57,9 @@ public sealed class AtlasNode
         _ => NodeKind.Map,
     };
 
+    /// <summary>A castle that was fought for, or may have been reopened by a battle, since the game told about it last.</summary>
+    public bool Unsure;
+
     public bool Ready => Unlocked && !Completed;
     /// <summary>Marked with burning swords: a stronger enemy, and the most reliable Beckon Warlord.</summary>
     public bool Burning => Kind == NodeKind.Battle && Content.Contains("PowerfulMapBoss");
@@ -271,11 +274,34 @@ public sealed class WarState
     public double OwnPower => Army.Sum(x => x.Power) + Reserve.Sum(x => x.Power);
     public double WaitingPower => Waiting.Sum(x => x.Power);
     public IEnumerable<AtlasNode> Of(NodeKind kind) => Nodes.Values.Where(x => x.Kind == kind);
+    /// <summary>Battles since all three story castles were seen on the atlas: each of them may have reopened one.</summary>
+    public int FightsSince;
+    /// <summary>Castles that were closed when they were seen last, and may be open by now.</summary>
+    public int MaybeOpen => Math.Max(0, 3 - Of(NodeKind.StoryCastle).Count()) + Math.Min(FightsSince, Of(NodeKind.StoryCastle).Count(x => x is { Unsure: true, Ready: false }));
+
+    /// <summary>A battle can reopen any castle, a siege closes its own. The game tells about neither until the castle is near the part of the atlas on the screen.</summary>
+    public void Entered(string areaId)
+    {
+        var kind = new AtlasNode { AreaId = areaId }.Kind;
+        if (kind == NodeKind.Battle) FightsSince++;
+        if (kind is NodeKind.Battle or NodeKind.StoryCastle)
+            foreach (var c in Of(NodeKind.StoryCastle))
+                if (kind == NodeKind.Battle || c.AreaId == areaId) c.Unsure = true;
+    }
+
+    /// <summary>The game has just told how things stand with this castle.</summary>
+    public void Saw(AtlasNode castle)
+    {
+        castle.Unsure = false;
+        if (Of(NodeKind.StoryCastle).Count(x => !x.Unsure) >= 3) FightsSince = 0;
+    }
+
     public bool StoryDone => Of(NodeKind.Sanctuary).Any(x => x.Completed);
     public int HighWaystones => Waystones.Skip(15).Sum();
 }
 
-public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false);
+/// <param name="Look">Nothing to run there: the place has to be on the screen for a moment.</param>
+public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false, bool Look = false);
 
 public sealed record Upkeep(string Title, string Detail, bool Urgent, Pt[] Targets);
 

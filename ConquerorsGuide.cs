@@ -35,9 +35,16 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         /// <summary>Power of the commanders over time: shows what their maps cost.</summary>
         public List<string> CommanderLog = [];
         public HashSet<string> Built = [];
+        /// <summary>Castles and the other landmarks: the game tells only about those near the screen.</summary>
+        public List<Place> Places = [];
+        /// <summary>The league they belong to.</summary>
+        public string PlacesOf = "";
+        public int FightsSince;
         /// <summary>Where the player dragged the button on the atlas.</summary>
         public float[]? ButtonAt;
     }
+
+    private sealed record Place(int X, int Y, string AreaId, string Name, bool Visited, bool Unlocked, bool Completed, bool Unsure, float[]? World);
 
     private readonly SettingsMenu _menu = new();
     private GameReader? _reader;
@@ -55,6 +62,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     private double _loot, _lastOwn;
     private readonly double?[] _lastLed = new double?[3];
     private string _fault = "";
+    private bool _recalled;
+    private string _places = "";
 
     private string MemoryFile => Path.Combine(ConfigDirectory, "memory.json");
 
@@ -110,9 +119,38 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     public override void OnUnload() { GameFocus.Release(); _mover?.Release(); Save(); }
     public override void OnClose() { GameFocus.Release(); _mover?.Release(); Save(); }
 
+    private static bool Landmark(AtlasNode x) => x.Kind is NodeKind.StoryCastle or NodeKind.Sanctuary or NodeKind.FrozenLake or NodeKind.Bastion;
+
+    /// <summary>Puts the landmarks back that were seen in this league, once the league is known.</summary>
+    private void Recall(GameReader reader)
+    {
+        var war = reader.War;
+        if (_recalled || war.League == "") return;
+        _recalled = true;
+        if (_memory.PlacesOf != war.League)
+        {
+            (_memory.PlacesOf, _memory.Places) = (war.League, []);
+            return;
+        }
+        war.FightsSince += _memory.FightsSince;
+        foreach (var p in _memory.Places)
+        {
+            var at = new Pt(p.X, p.Y);
+            var missed = war.FightsSince > _memory.FightsSince; // a battle entered before this was read
+            if (!war.Nodes.TryAdd(at, new AtlasNode { At = at, AreaId = p.AreaId, Name = p.Name, Visited = p.Visited, Unlocked = p.Unlocked, Completed = p.Completed, Unsure = p.Unsure || missed })) continue;
+            if (p.World is [var x, var y, var z]) reader.Positions.TryAdd(at, new(x, y, z));
+        }
+    }
+
     private void Save()
     {
         if (_reader == null) return;
+        if (_recalled)
+        {
+            _memory.Places = [.. _reader.War.Nodes.Values.Where(Landmark)
+                .Select(x => new Place(x.At.X, x.At.Y, x.AreaId, x.Name, x.Visited, x.Unlocked, x.Completed, x.Unsure, _reader.Positions.TryGetValue(x.At, out var w) ? [w.X, w.Y, w.Z] : null))];
+            _memory.FightsSince = _reader.War.FightsSince;
+        }
         _memory.EnemyPower = _reader.War.EnemyPower.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         _memory.Refused = [.. _reader.War.Refused.Select(x => $"{x.X},{x.Y}")];
         _memory.CanSend = [.. _reader.War.CanSend.Select(x => $"{x.X},{x.Y}")];
@@ -138,6 +176,10 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             LoadPrices(now);
             var fresh = _reader.Tick(now);
             var war = _reader.War;
+            Recall(_reader);
+            // At once: the castles may not come near the screen again for a long time.
+            var places = $"{war.FightsSince} {string.Join(" ", war.Nodes.Values.Where(Landmark).Select(x => $"{x.At} {x.Unlocked} {x.Completed} {x.Unsure}"))}";
+            if (_recalled && places != _places) { _places = places; Save(); }
             if (fresh && Settings.Strategy.MeasureRuns.Value && war.AreaId != "")
                 if (_ledger.Tick(now, war, GameController.Area.CurrentArea?.Hash ?? 0, Loot)) Save();
             if (Settings.Window.Probe.Value) (_probe ??= new UiProbe(GameController, Path.Combine(ConfigDirectory, "ui-probe.txt"))).Tick(now, war.AtlasOpen);
@@ -202,7 +244,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         // Without the atlas the story looks unfinished and every step would be wrong.
         if (!_reader.AtlasRead)
             plan = plan with { Steps = [new("Open the atlas", "The plan is made from what it shows.", ["It takes a second or two to read"], [])], Split = [], Commanders = [], SendTo = [], NotForCommanders = [] };
-        var notice = war.Nodes.Count == 0 ? ""
+        var notice = !war.AtlasOpen && !_reader.AtlasRead ? ""
             : !_reader.AtlasRead ? "Reading the atlas..."
             : !economy.HasPrices ? "No prices: the Ninja Price plugin has not downloaded this league yet." : "";
         if (Settings.Window.Probe.Value && Environment.TickCount64 >= _nextReport)
@@ -211,7 +253,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
             Save();
             File.WriteAllText(Path.Combine(ConfigDirectory, "plan.json"), JsonConvert.SerializeObject(new
             {
-                Nodes = war.Nodes.Count, Links = war.Links.Count, _reader.AtlasRead, Positions = _reader.Positions.Count, war.InHub, war.AtlasOpen, war.Supplies, war.HighWaystones, war.Signets,
+                Castles = war.Of(NodeKind.StoryCastle).Select(x => $"{x.Name} {x.At.X},{x.At.Y} {(x.Ready ? "open" : "closed")}{(x.Unsure ? " unsure" : "")}"), war.FightsSince, war.MaybeOpen, Nodes = war.Nodes.Count, Links = war.Links.Count, _reader.AtlasRead, Positions = _reader.Positions.Count, war.InHub, war.AtlasOpen, war.Supplies, war.HighWaystones, war.Signets,
                 war.CommanderAlert, war.CommanderPower, war.Armies, war.Avatar, _reader.AvatarAt, _reader.PassMs,
                 // Which locked maps the game lets a commander go to, and what they are next to.
                 Opened = war.CanSend.Where(x => war.Nodes.TryGetValue(x, out var n) && !n.Unlocked).Select(x => $"{x} next to {string.Join(" ", war.Links.GetValueOrDefault(x, []).Select(Beside))}"),

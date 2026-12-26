@@ -139,7 +139,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             Text(Dim, "NOW");
             if (step.Targets.Length > 0 && settings.Marks.ShowGoals.Value) Right(Dim, war.AtlasOpen ? "follow the arrow to 1" : "open the atlas for the way");
             Big(1.25f, Good, numbers[0] + step.Title);
-            if (step.Targets.Length > 0 && war.Nodes.TryGetValue(step.Targets[0], out var n) && n.Kind is NodeKind.Battle or NodeKind.StoryCastle)
+            if (Fight(step) && war.Nodes[step.Targets[0]] is var n)
             {
                 Tip(step.Why);
                 Badge(true, war.EnemyPower.TryGetValue(n.At, out var enemy) ? $"Enemy {Economy.Num(enemy)}" : "Enemy ? hover it once", Plain);
@@ -170,7 +170,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         }
 
         // Battles need no instructions.
-        bool Fight(Step step) => step.Targets.Length > 0 && war.Nodes.TryGetValue(step.Targets[0], out var n) && n.Kind is NodeKind.Battle or NodeKind.StoryCastle;
+        bool Fight(Step step) => !step.Look && step.Targets.Length > 0 && war.Nodes.TryGetValue(step.Targets[0], out var n) && n.Kind is NodeKind.Battle or NodeKind.StoryCastle;
         static void Todo(Step step, Vector4 color)
         {
             for (var i = 0; i < step.How.Length; i++) Text(color, step.How.Length > 1 ? $"{(char)('a' + i)}) {step.How[i]}" : step.How[i]);
