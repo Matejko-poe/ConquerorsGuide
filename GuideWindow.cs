@@ -219,7 +219,12 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
         if (!view.Plan.Scouting && ImGui.Checkbox("Lead them away from the centre", ref outward)) settings.Strategy.Outward.Value = outward;
         var scout = settings.Strategy.Scout.Value;
         if (ImGui.Checkbox("Only scout, no maps for loot", ref scout)) settings.Strategy.Scout.Value = scout;
-        Tip("No maps for loot. They get only the maps that lead to battles and castles you cannot reach yet");
+        Tip("No maps for loot. Each goes to a side of the atlas of their own, opens the way to battles and castles there and uncovers new ground");
+        if (view.Plan.Scouting && war.Compass != null)
+        {
+            if (ImGui.SmallButton("Share out the directions anew")) war.Compass = null;
+            Tip("Every commander gets a third of the atlas, from where they stand now");
+        }
         var loot = war.Nodes.Values.Where(x => x.Loot).Select(x => x.Name).ToArray();
         if (loot.Length > 0 && !view.Plan.Scouting) Text(Good, $"Loot waits: {string.Join(", ", loot)}");
         if (war.WaitingPower > 0) Text(Warn, $"Hire {Economy.Num(war.Waiting.Sum(x => x.Count))} recruits in the stronghold: {Economy.Num(war.WaitingPower)} Power");
@@ -246,6 +251,7 @@ public sealed class GuideWindow(ConquerorsGuideSettings settings, TroopMover mov
             if (trips.Length > 0) Right(Dim, $"{Planner.Maps(trips.Length)}, done {End(trips, route):HH:mm}");
             if (part is { } p) Bar(color, p);
 
+            if (route is { Side.Length: > 0 }) Text(color, $"Scouts the atlas: {route.Side}");
             if (route is { Goal.Length: > 0 }) Text(Good, $"Opens the way to {route.Goal}");
             else if (view.Plan.Scouting && route is { Plan.Length: 0 } && trips.Length == 0 && war.Avatar[i] != null) Text(Dim, c.Maps < 1 ? "Too little Power for a map" : "Nothing to scout from here: leave them be");
             if (war.CommanderAlert[i]) Text(Bad, "Asks for you: click the portrait");

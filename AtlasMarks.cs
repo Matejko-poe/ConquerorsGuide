@@ -25,11 +25,18 @@ public sealed class AtlasMarks(MarkSettings settings)
     {
         var done = new HashSet<Pt>();
         var tips = new List<Vector2>();
+        var labels = new List<(Vector2 From, Vector2 To)>();
         var number = 0;
         var first = true;
         var lined = new HashSet<Pt>();
         Drawn.Clear();
-        if (settings.ShowLines.Value) foreach (var x in plan.Lines) Line(x);
+        if (settings.ShowLines.Value)
+        {
+            foreach (var x in plan.Lines) Line(x.At, x.Look ? $"Look at {x.Name}: open?" : $"{lined.Count + 1}  {x.Name}", x.Look ? settings.Side.Value : lined.Count == 0 ? settings.Now.Value : settings.Later.Value, x.Look);
+            // The step to do now, when it is not on the screen.
+            if (settings.ShowGoals.Value && plan.Steps.FirstOrDefault(x => !x.Done && x.Targets.Length > 0) is { } now && !lined.Contains(now.Targets[0]) && !(Screen(now.Targets[0]) is { } there && screen.Contains(there.X, there.Y)))
+                Line(now.Targets[0], $"1  {Short(now, reader, now.Targets[0])}", settings.Now.Value, false);
+        }
         foreach (var step in plan.Steps.Where(x => !x.Done && settings.ShowGoals.Value))
         {
             var color = first ? settings.Now.Value : settings.Later.Value;
@@ -50,7 +57,7 @@ public sealed class AtlasMarks(MarkSettings settings)
                 if (done.Add(at))
                 {
                     var troop = reader.War.Nodes.TryGetValue(at, out var n) ? n.Recruit?.Name : null;
-                    Mark(at, "BUY", troop, settings.Side.Value, 0.8f, settings.Arrows.Value && u.Urgent);
+                    Mark(at, "BUY", troop, settings.Side.Value, 0.8f, settings.Arrows.Value && u.Urgent, $"BUY {troop ?? "troops"}");
                 }
         if (settings.ShowRoutes.Value) foreach (var route in plan.Routes.Where(x => settings.ShowCommander(x.Commander).Value)) Route(route);
         if (settings.ShowLoot.Value)
@@ -68,17 +75,15 @@ public sealed class AtlasMarks(MarkSettings settings)
                 }
         return;
 
-        // From the middle of the screen to a castle: the way to move the atlas.
-        void Line(CastleLine castle)
+        // From the middle of the screen to a place: the way to move the atlas.
+        void Line(Pt at, string name, Color color, bool look)
         {
             var middle = new Vector2(screen.X + screen.Width / 2, screen.Y + screen.Height / 2);
-            if (!reader.Positions.TryGetValue(castle.At, out var world)) return;
+            if (!reader.Positions.TryGetValue(at, out var world)) return;
             // Looking for it takes a while with thousands of maps, so it is kept as long as it is in sight.
             if (_near is not { } old || project(old) is var o && (o == Vector2.Zero || !screen.Contains(o.X, o.Y))) _near = Heading.Nearest(reader.Positions.Values, middle, project);
             if (_near is not { } near || Heading.To(world, near, project) is not { } aim) return;
-            lined.Add(castle.At);
-            var color = castle.Look ? settings.Side.Value : lined.Count == 1 ? settings.Now.Value : settings.Later.Value;
-            var name = castle.Look ? $"Look at {castle.Name}: open?" : $"{lined.Count}  {castle.Name}";
+            lined.Add(at);
             var seen = screen.Contains(aim.At.X, aim.At.Y);
             var way = aim.At - middle;
             var length = way.Length();
@@ -89,9 +94,9 @@ public sealed class AtlasMarks(MarkSettings settings)
                 // Far ends are cut: the line only has to leave the screen.
                 var end = middle + way * (seen ? length - settings.Size.Value * 1.35f - 4 : Math.Min(length, screen.Width + screen.Height));
                 g.DrawLine(middle + way * gap, end, settings.Thickness.Value + 3, Color.FromArgb(120, Back));
-                g.DrawLine(middle + way * gap, end, settings.Thickness.Value, Color.FromArgb(castle.Look ? 130 : 190, color));
+                g.DrawLine(middle + way * gap, end, settings.Thickness.Value, Color.FromArgb(look ? 130 : 190, color));
             }
-            if (seen) { if (castle.Look) Mark(castle.At, name, null, color, 1f, false); }
+            if (seen) { if (look) Mark(at, name, null, color, 1f, false); }
             else Arrow(aim.At, name + FormattableString.Invariant($", {Math.Max(aim.Pixels / screen.Width, 0.1f):0.#} screens away"), color);
             Drawn.Add(FormattableString.Invariant($"{name} at {aim.At.X:0},{aim.At.Y:0} seen {seen} {aim.Pixels:0} px, plain {project(world).X:0},{project(world).Y:0}"));
         }
@@ -121,8 +126,10 @@ public sealed class AtlasMarks(MarkSettings settings)
             }
             if (!mine) return;
             var who = $"{route.Commander + 1} {Planner.CommanderNames[route.Commander]}";
+            // The map to add now has a label of its own, in the same place.
+            Pt? now = route.Out.Length == 0 && route.Add.Length > 0 && !later.Contains(route.Add[0]) && !done.Contains(route.Add[0]) ? route.Add[0] : null;
             for (var i = 0; i < route.Plan.Length; i++)
-                if (Screen(route.Plan[i]) is { } p && screen.Contains(p.X, p.Y)) Text(reader.SlotFoot(route.Plan[i], p) ?? p + new Vector2(0, BelowName), later.Contains(route.Plan[i]) ? $"{who} later" : $"{who} #{i + 1}", later.Contains(route.Plan[i]) ? Color.FromArgb(150, settings.Commander(route.Commander)) : settings.Commander(route.Commander));
+                if (route.Plan[i] != now && Screen(route.Plan[i]) is { } p && screen.Contains(p.X, p.Y)) Text(reader.SlotFoot(route.Plan[i], p) ?? p + new Vector2(0, BelowName), later.Contains(route.Plan[i]) ? $"{who} later" : $"{who} #{i + 1}", later.Contains(route.Plan[i]) ? Color.FromArgb(150, settings.Commander(route.Commander)) : settings.Commander(route.Commander));
             // One thing at a time: first everything out, then add in order.
             for (var i = 0; i < route.Out.Length; i++)
                 if (done.Add(route.Out[i])) Mark(route.Out[i], "OUT", $"take out of {who}", settings.RouteBad.Value, 1f, i == 0 && selected >= 0 && settings.Arrows.Value);
@@ -149,13 +156,13 @@ public sealed class AtlasMarks(MarkSettings settings)
                     g.DrawLine(a, b, Math.Max(1, settings.Thickness.Value * 0.6f), Color.FromArgb(color.A * 2 / 3, color));
         }
 
-        void Mark(Pt at, string label, string? caption, Color color, float scale, bool arrow)
+        void Mark(Pt at, string label, string? caption, Color color, float scale, bool arrow, string? far = null)
         {
             if (Screen(at) is not { } p) return;
             var r = settings.Size.Value * scale;
             if (!screen.Contains(p.X, p.Y))
             {
-                if (arrow) Arrow(p, (caption ?? label) + Away(p), color);
+                if (arrow) Arrow(p, (far ?? caption ?? label) + Away(p), color);
                 return;
             }
             g.DrawCircle(p, r + 1, Back, settings.Thickness.Value + 2, Segments);
@@ -174,10 +181,11 @@ public sealed class AtlasMarks(MarkSettings settings)
         void Arrow(Vector2 to, string label, Color color)
         {
             const float margin = 90;
+            var top = Math.Max(margin, screen.Height * 0.17f); // below the tabs of the world map
             var centre = new Vector2(screen.X + screen.Width / 2, screen.Y + screen.Height / 2);
             var dir = to - centre;
             if (dir.LengthSquared() < 1) return;
-            var fit = Math.Min((screen.Width / 2 - margin) / Math.Max(1, Math.Abs(dir.X)), (screen.Height / 2 - margin) / Math.Max(1, Math.Abs(dir.Y)));
+            var fit = Math.Min((screen.Width / 2 - margin) / Math.Max(1, Math.Abs(dir.X)), (screen.Height / 2 - (dir.Y < 0 ? top : margin)) / Math.Max(1, Math.Abs(dir.Y)));
             var tip = centre + dir * fit;
             dir = Vector2.Normalize(dir);
             // Several targets often lie the same way: line their arrows up instead of stacking them.
@@ -188,7 +196,12 @@ public sealed class AtlasMarks(MarkSettings settings)
             g.DrawLine(tip, tip - dir * 26 + side * 15, thick, color);
             g.DrawLine(tip, tip - dir * 26 - side * 15, thick, color);
             g.DrawLine(tip, tip - dir * 46, thick, color);
-            Text(tip - dir * 70, label, color);
+            // Two labels may still meet: the later one moves down, or up at the bottom of the screen.
+            var (size, at) = (g.MeasureText(label), tip - dir * 70);
+            at.X = Math.Clamp(at.X, screen.X + size.X / 2 + 8, Math.Max(screen.X + size.X / 2 + 8, screen.X + screen.Width - size.X / 2 - 8));
+            for (var i = 0; i < 12 && labels.Any(x => at.X - size.X / 2 < x.To.X && at.X + size.X / 2 > x.From.X && at.Y < x.To.Y && at.Y + size.Y > x.From.Y); i++) at.Y += (at.Y > screen.Y + screen.Height / 2 ? -1 : 1) * (size.Y + 6);
+            labels.Add((new(at.X - size.X / 2 - 6, at.Y - 2), new(at.X + size.X / 2 + 6, at.Y + size.Y + 2)));
+            Text(at, label, color);
         }
 
         void Text(Vector2 at, string text, Color color)

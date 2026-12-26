@@ -64,11 +64,12 @@ public sealed partial class GameReader(GameController game)
         if (!War.AtlasOpen)
         {
             (War.Selected, War.SelectedSure, _clicked, AvatarAt) = (-1, false, false, null);
-            (_openedAt, _passes, War.Settled) = (0, 0, false);
+            (_openedAt, _passes, War.Settled, War.Shown) = (0, 0, false, false);
             War.Rest();
             return changed;
         }
         if (_openedAt == 0) _openedAt = now;
+        War.Shown = _passes >= 1 && now - _openedAt > 700;
         War.Settled = _passes >= 2 && now - _openedAt > 6000;
         ReadClick(map!);
         AvatarAt = War.Selected >= 0 && Environment.TickCount64 - _selectedAt > Settle && Label(map.AtlasPanel)?.GetClientRectCache is { Width: > 0 } r ? new(r.Center.X, r.Y + r.Height * 0.6f) : null;
@@ -210,7 +211,7 @@ public sealed partial class GameReader(GameController game)
             if (d?.Element is not { } e || e.Area is not { } area) continue;
             var at = new Pt(d.Coordinate.X, d.Coordinate.Y);
             if (!War.Nodes.TryGetValue(at, out var node))
-                War.Nodes[at] = node = new AtlasNode { At = at };
+                War.Nodes[at] = node = new AtlasNode { At = at, Hidden = true };
             if (node.AreaId != area.Id)
             {
                 node.AreaId = area.Id ?? "";
@@ -218,8 +219,10 @@ public sealed partial class GameReader(GameController game)
             }
             var ready = node.Ready;
             node.Visited = e.IsVisited;
-            node.Unlocked = e.IsUnlocked;
             node.Completed = e.IsCompleted;
+            // Some maps under the fog are flagged as unlocked, across the sea for example: neither the player nor a commander can go there.
+            node.Hidden = !node.Visited && !node.Completed && !e.IsVisibleLocal;
+            node.Unlocked = !node.Hidden && e.IsUnlocked;
             if (node.Kind == NodeKind.StoryCastle) War.Saw(node);
             if (ready && !node.Ready) { War.EnemyPower.Remove(at); War.RequiredPower.Remove(at); War.NeedSiege.Remove(at); } // finished: a reopened castle has a new enemy
             if (node.Kind == NodeKind.Map) ReadTrip(node, e); // locked ones too: a commander opens the way to them

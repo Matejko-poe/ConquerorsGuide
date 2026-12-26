@@ -57,10 +57,13 @@ public sealed class AtlasNode
         _ => NodeKind.Map,
     };
 
+    /// <summary>Still under the fog of the atlas. The game holds it in memory, but the player has never seen it: nothing may be planned with it.</summary>
+    public bool Hidden;
+
     /// <summary>A castle that was fought for, or may have been reopened by a battle, since the game told about it last.</summary>
     public bool Unsure;
 
-    public bool Ready => Unlocked && !Completed;
+    public bool Ready => Unlocked && !Completed && !Hidden;
     /// <summary>Marked with burning swords: a stronger enemy, and the most reliable Beckon Warlord.</summary>
     public bool Burning => Kind == NodeKind.Battle && Content.Contains("PowerfulMapBoss");
     public bool WarSupplies => Content.Contains("IncreasedSupplies");
@@ -108,8 +111,14 @@ public sealed class WarState
     /// <summary>The maps each commander is to do next, in order. Lasts while the queue is being rearranged.</summary>
     public readonly List<Pt>[] Ahead = [[], [], []];
     public bool AheadOutward, AheadScout;
+    /// <summary>The side of the world each commander scouts.</summary>
+    public Compass? Compass;
+    /// <summary>Where each commander stood when their scouting was planned.</summary>
+    public Pt?[] AheadFrom = new Pt?[3];
     /// <summary>The atlas has been open for a while: the game needs some seconds to load what is around the screen.</summary>
     public bool Settled;
+    /// <summary>The atlas is on the screen, not just about to be drawn.</summary>
+    public bool Shown;
     /// <summary>Since when the next map of each plan has had no ring although the commander is selected.</summary>
     public DateTime?[] Blocked = new DateTime?[3];
     /// <summary>The portraits have been read since the plugin started.</summary>
@@ -307,8 +316,9 @@ public sealed class WarState
     public int HighWaystones => Waystones.Skip(15).Sum();
 }
 
+/// <param name="Way">Maps that open the way to a battle, which a commander can run as well.</param>
 /// <param name="Look">Nothing to run there: the place has to be on the screen for a moment.</param>
-public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false, bool Look = false);
+public sealed record Step(string Title, string Why, string[] How, Pt[] Targets, bool Done = false, bool Look = false, bool Way = false);
 
 public sealed record Upkeep(string Title, string Detail, bool Urgent, Pt[] Targets);
 

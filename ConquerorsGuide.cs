@@ -28,7 +28,9 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         public HashSet<string>? Mine;
         /// <summary>The next maps planned for each commander.</summary>
         public string[][] Ahead = [];
-        public bool AheadOutward, AheadPlaces;
+        public bool AheadOutward, AheadScouting;
+        public int Rules;
+        public Compass? Compass;
         /// <summary>Where the commanders were seen last.</summary>
         public string[] Avatars = [];
         /// <summary>Power lost on commander maps, as a part of the Power those maps asked for.</summary>
@@ -89,7 +91,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         foreach (var (key, trip) in _memory.Orders)
             if (At(key) is { } at) _reader.War.Trips[at] = trip;
         for (var i = 0; i < Math.Min(3, _memory.Ahead.Length); i++) _reader.War.Ahead[i].AddRange(_memory.Ahead[i].Select(At).OfType<Pt>());
-        (_reader.War.AheadOutward, _reader.War.AheadScout) = (_memory.AheadOutward, _memory.AheadPlaces);
+        (_reader.War.AheadOutward, _reader.War.AheadScout) = (_memory.AheadOutward, _memory.AheadScouting && _memory.Rules == Rules);
+        _reader.War.Compass = _memory.Compass is { Headings.Length: 3 } compass ? compass : null;
         for (var i = 0; i < Math.Min(3, _memory.Avatars.Length); i++) _reader.War.Avatar[i] = At(_memory.Avatars[i]);
         _reader.War.Note = QueueLog;
         Array.Fill(_reader.War.Regrow, true);
@@ -121,6 +124,8 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
     public override void OnUnload() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
     public override void OnClose() { GameFocus.Release(); _mover?.Release(); Save(); SaveAtlas(); }
 
+    /// <summary>Counts up when routes are made in a new way: those planned before are dropped.</summary>
+    private const int Rules = 2;
     private string AtlasFile => Path.Combine(ConfigDirectory, "atlas.json");
 
     /// <summary>When the atlas is closed, once in a while when it stays open, and at the end.</summary>
@@ -170,7 +175,9 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         _memory.Refused = [.. _reader.War.Refused.Select(x => $"{x.X},{x.Y}")];
         _memory.CanSend = [.. _reader.War.CanSend.Select(x => $"{x.X},{x.Y}")];
         _memory.Ahead = [.. _reader.War.Ahead.Select(x => x.Select(p => $"{p.X},{p.Y}").ToArray())];
-        (_memory.AheadOutward, _memory.AheadPlaces) = (_reader.War.AheadOutward, _reader.War.AheadScout);
+        _memory.Compass = _reader.War.Compass;
+        _memory.Rules = Rules;
+        (_memory.AheadOutward, _memory.AheadScouting) = (_reader.War.AheadOutward, _reader.War.AheadScout);
         _memory.Avatars = [.. _reader.War.Avatar.Select(x => x is { } p ? $"{p.X},{p.Y}" : "")];
         _memory.Orders = _reader.War.Trips.ToDictionary(x => $"{x.Key.X},{x.Key.Y}", x => x.Value);
         try
@@ -344,7 +351,7 @@ public class ConquerorsGuide : BaseSettingsPlugin<ConquerorsGuideSettings>
         var war = view.War;
         var ui = GameController.IngameState.IngameUi;
 
-        if (war.AtlasOpen && Settings.Marks.Show.Value && ui.WorldMap?.AtlasPanel?.Camera?.Snapshot is { } camera)
+        if (war.AtlasOpen && war.Shown && Settings.Marks.Show.Value && ui.WorldMap?.AtlasPanel?.Camera?.Snapshot is { } camera)
             _marks!.Draw(Graphics, _reader, view.Plan, camera.WorldToScreen, GameController.Window.GetWindowRectangleTimeCache with { X = 0, Y = 0 });
 
         if (_mover!.HasNote) _window!.Working();

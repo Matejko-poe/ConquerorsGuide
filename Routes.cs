@@ -14,6 +14,8 @@ public sealed record CommanderRoute(int Commander, Pt Start, Pt[] Best, Pt[]? Ac
     public Pt[] Later { get; init; } = [];
     /// <summary>The battles and castles a scout opens the way to.</summary>
     public string Goal { get; init; } = "";
+    /// <summary>The side of the atlas a scout uncovers.</summary>
+    public string Side { get; init; } = "";
     public bool Good => Actual == null || Saves < Routes.WorthIt;
     /// <summary>The next maps in order, queued or not.</summary>
     public Pt[] Plan { get; init; } = [];
